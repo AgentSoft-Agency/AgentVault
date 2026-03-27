@@ -1,0 +1,54 @@
+# Default ACL configuration for agent-vault
+# Maps agentflow agents to domain namespaces
+
+domains:
+  backend:
+    - senior-backend-developer
+    - mid-backend-developer
+    - junior-backend-developer
+  frontend:
+    - senior-frontend-developer
+    - mid-frontend-developer
+    - junior-frontend-developer
+  mobile:
+    - senior-mobile-developer
+    - mid-mobile-developer
+    - junior-mobile-developer
+  devops:
+    - senior-devops-engineer
+    - devops-engineer
+  qa:
+    - qa-orchestrator
+    - qa-unit-integration
+    - qa-api
+    - qa-e2e-browser
+    - qa-e2e-mobile
+  shared:
+    - business-analyst
+    - data-architect
+    - software-architect
+    - ux-ui-designer
+    - project-manager
+    - auditor
+
+access:
+  # Every agent can read/write their global personal space
+  - namespace: "global/agent/{self}"
+    permissions: [read, write, delete, list]
+
+  # Every agent can read shared project secrets
+  - namespace: "{project}/shared"
+    permissions: [read, list]
+
+  # Domain agents get full access to their domain
+  - namespace: "{project}/{domain}"
+    permissions: [read, write, delete, list]
+
+overrides:
+  # Devops can read all domains (needs access to deploy everything)
+  - agent: senior-devops-engineer
+    namespace: "{project}/*"
+    permissions: [read, list]
+  - agent: devops-engineer
+    namespace: "{project}/*"
+    permissions: [read, list]
