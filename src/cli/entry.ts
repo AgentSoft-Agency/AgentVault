@@ -82,8 +82,6 @@ async function startMcpServer(): Promise<void> {
 async function createAdapter(config: VaultConfig) {
   switch (config.adapter.type) {
     case 'infisical': {
-      // eslint-disable-next-line @typescript-eslint/ban-ts-comment
-      // @ts-ignore — InfisicalAdapter is implemented in Task 9
       const { InfisicalAdapter } = await import('../adapters/infisical.adapter.js')
       return new InfisicalAdapter()
     }
