@@ -1,0 +1,47 @@
+{
+  "name": "@agentsoft/agent-vault",
+  "version": "0.1.0",
+  "description": "MCP server providing secure, access-controlled secret management for agentflow agents",
+  "type": "module",
+  "main": "dist/index.js",
+  "bin": {
+    "agent-vault": "dist/cli/entry.js"
+  },
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsc --watch",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "files": [
+    "dist",
+    "vault-acl.default.yaml",
+    "docker-compose.yaml"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "license": "MIT",
+  "packageManager": "pnpm@10.28.2",
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "@infisical/sdk": "^5.0.0",
+    "@modelcontextprotocol/sdk": "^1.28.0",
+    "yaml": "^2.7.0",
+    "zod": "^4.3.6"
+  },
+  "devDependencies": {
+    "@types/node": "^25.5.0",
+    "typescript": "^6.0.2",
+    "vitest": "^4.1.1"
+  }
+}
