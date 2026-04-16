@@ -114,6 +114,11 @@ async function main(): Promise<void> {
       await runHealth()
       break
     }
+    case 'detect': {
+      const { runDetect } = await import('./detect.js')
+      await runDetect(process.argv.slice(3))
+      break
+    }
     default:
       await startMcpServer()
   }
