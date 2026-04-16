@@ -30,6 +30,9 @@ export { StateStore } from './state/state-store.js'
 // Audit
 export { AuditLogger } from './audit/audit-logger.js'
 
+// Paths
+export { defaultConfigDir, defaultConfigPath, resolveConfigPath, setupTargetDir } from './paths.js'
+
 // Core
 export { Vault, parseNamespace } from './core/vault.js'
 export type { VaultOptions } from './core/vault.js'

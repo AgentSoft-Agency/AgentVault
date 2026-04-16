@@ -8,3 +8,4 @@ vault-audit.jsonl
 scripts-provision.mjs
 scripts-cleanup.mjs
 scripts-mcp-driver.mjs
+test-agents.yaml

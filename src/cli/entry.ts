@@ -10,6 +10,7 @@ import { Vault } from '../core/vault.js'
 import { StateStore } from '../state/state-store.js'
 import { AuditLogger } from '../audit/audit-logger.js'
 import { createMcpServer } from '../mcp/server.js'
+import { resolveConfigPath } from '../paths.js'
 
 async function readVersion(): Promise<string> {
   try {
@@ -51,18 +52,20 @@ function resolveAuditLogPath(config: VaultConfig, configDir: string): string | n
 
 async function startMcpServer(): Promise<void> {
   const agentId = process.env.VAULT_AGENT_ID
-  const configPath = process.env.VAULT_CONFIG_PATH
 
   if (!agentId) {
     console.error('VAULT_AGENT_ID environment variable is required')
     process.exit(1)
   }
-  if (!configPath) {
-    console.error('VAULT_CONFIG_PATH environment variable is required')
+
+  // Resolve config path: VAULT_CONFIG_PATH > ./vault-config.yaml > ~/.config/agent-vault/vault-config.yaml
+  let resolvedConfigPath: string
+  try {
+    resolvedConfigPath = await resolveConfigPath()
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err))
     process.exit(1)
   }
-
-  const resolvedConfigPath = resolve(configPath)
   const config = await loadVaultConfig(resolvedConfigPath)
   const configDir = dirname(resolvedConfigPath)
   const aclPath = resolveAclPath(config, configDir)

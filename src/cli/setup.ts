@@ -1,8 +1,9 @@
 import * as readline from 'node:readline'
-import { readFile, writeFile } from 'node:fs/promises'
-import { resolve, dirname } from 'node:path'
+import { readFile, writeFile, mkdir } from 'node:fs/promises'
+import { resolve, dirname, join } from 'node:path'
 import { homedir } from 'node:os'
 import { parse, stringify } from 'yaml'
+import { setupTargetDir, defaultConfigDir } from '../paths.js'
 import {
   scanAgents,
   defaultScanSources,
@@ -36,6 +37,8 @@ interface SetupOptions {
   agentsFile?: string
   noAgentflow?: boolean
   extraScanPaths?: string[]
+  /** When true, write config/ACL/state to $PWD (legacy v0.5.0 behavior) instead of ~/.config/agent-vault. */
+  projectScope?: boolean
 }
 
 // ---------------------------------------------------------------------------
@@ -340,6 +343,8 @@ function parseArgs(argv: string[]): SetupOptions {
       i++
     } else if (arg === '--no-agentflow') {
       options.noAgentflow = true
+    } else if (arg === '--project-scope') {
+      options.projectScope = true
     } else if (arg === '--scan' && argv[i + 1]) {
       options.extraScanPaths = [...(options.extraScanPaths ?? []), argv[i + 1]!]
       i++
@@ -495,11 +500,13 @@ export async function runSetup(argv: string[] = []): Promise<void> {
       }
     }
 
-    // Write files.
-    const cwd = process.cwd()
-    const configPath = resolve(cwd, 'vault-config.yaml')
-    const aclPath = resolve(cwd, 'vault-acl.yaml')
-    const statePath = resolve(cwd, 'vault-state.json')
+    // Write files to the user-scoped config dir by default (~/.config/agent-vault),
+    // or the current dir if --project-scope. Create the target dir if missing.
+    const targetDir = setupTargetDir(process.cwd(), options.projectScope ?? false)
+    await mkdir(targetDir, { recursive: true })
+    const configPath = join(targetDir, 'vault-config.yaml')
+    const aclPath = join(targetDir, 'vault-acl.yaml')
+    const statePath = join(targetDir, 'vault-state.json')
 
     // ACL includes ALL resolved agents (provisioned + already-existing), since
     // existing ones still need to be in domains/agent_roles for ACL to cover them.
@@ -536,10 +543,12 @@ export async function runSetup(argv: string[] = []): Promise<void> {
     }
 
     // Summary
+    const scopeLabel = options.projectScope ? 'project-scoped' : 'user-scoped'
     console.log('')
-    console.log('Setup complete.')
-    console.log(`  ACL:                ${aclPath}`)
+    console.log(`Setup complete (${scopeLabel}).`)
+    console.log(`  Config dir:         ${targetDir}`)
     console.log(`  Config:             ${configPath}`)
+    console.log(`  ACL:                ${aclPath}`)
     console.log(`  State:              ${statePath}`)
     console.log(`  Environments:       ${environments.join(', ')}`)
     console.log(`  Default env:        ${environments[0]}`)
@@ -550,7 +559,22 @@ export async function runSetup(argv: string[] = []): Promise<void> {
       console.log(`  Agents failed:      ${failed.length} (${failed.join(', ')})`)
     }
     console.log('')
-    console.log('Next: start the MCP with VAULT_AGENT_ID=<devops-agent> and call vault_create_project.')
+    if (!options.projectScope) {
+      console.log('Next: in any project where you want vault access, add to .mcp.json:')
+      console.log('')
+      console.log('  {')
+      console.log('    "mcpServers": {')
+      console.log('      "agent-vault": {')
+      console.log('        "command": "agent-vault",')
+      console.log('        "env": { "VAULT_AGENT_ID": "<agent-name>" }')
+      console.log('      }')
+      console.log('    }')
+      console.log('  }')
+      console.log('')
+      console.log(`The MCP server auto-discovers ${configPath} — no VAULT_CONFIG_PATH needed.`)
+    } else {
+      console.log('Next: start the MCP with VAULT_AGENT_ID=<agent-name> and VAULT_CONFIG_PATH pointing here.')
+    }
   } catch (err) {
     rl.close()
     throw err

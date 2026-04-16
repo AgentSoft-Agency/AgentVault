@@ -11,6 +11,7 @@ import { resolve, dirname } from 'node:path'
 import { parse, stringify } from 'yaml'
 import type { VaultConfig, AgentIdentity, VaultState, AclConfig } from '../types.js'
 import { parseAclConfig } from '../acl/acl-config.js'
+import { resolveConfigPath } from '../paths.js'
 
 // ---------------------------------------------------------------------------
 // File I/O
@@ -28,7 +29,10 @@ export interface LoadedContext {
 }
 
 export async function loadContext(configPath?: string): Promise<LoadedContext> {
-  const path = resolve(configPath ?? process.env.VAULT_CONFIG_PATH ?? './vault-config.yaml')
+  // Explicit argument wins (used by tests and advanced callers); otherwise defer
+  // to the shared resolver which checks VAULT_CONFIG_PATH → ./vault-config.yaml
+  // → ~/.config/agent-vault/vault-config.yaml.
+  const path = configPath ? resolve(configPath) : await resolveConfigPath()
   const configContent = await readFile(path, 'utf-8')
   const config = parse(configContent) as VaultConfig
   const configDir = dirname(path)
