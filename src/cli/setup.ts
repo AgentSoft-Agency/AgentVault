@@ -365,11 +365,21 @@ export async function runSetup(argv: string[] = []): Promise<void> {
   console.log('')
 
   try {
-    const baseUrl = await promptRequired(rl, 'Infisical URL (e.g. http://localhost:80): ')
-    const adminToken = await promptRequired(rl, 'Admin API token (user JWT or PAT): ')
-    const organizationId = await promptRequired(rl, 'Organization ID: ')
+    // Env-var fallbacks for non-interactive runs (CI, automated testing, agent-driven flows).
+    // When the var is set, skip the corresponding prompt entirely.
+    const baseUrl = process.env.VAULT_SETUP_URL
+      ? process.env.VAULT_SETUP_URL.trim()
+      : await promptRequired(rl, 'Infisical URL (e.g. http://localhost:80): ')
+    const adminToken = process.env.VAULT_SETUP_TOKEN
+      ? process.env.VAULT_SETUP_TOKEN.trim()
+      : await promptRequired(rl, 'Admin API token (user JWT or PAT): ')
+    const organizationId = process.env.VAULT_SETUP_ORG
+      ? process.env.VAULT_SETUP_ORG.trim()
+      : await promptRequired(rl, 'Organization ID: ')
 
-    const envsRaw = await prompt(rl, 'Default environments for new projects [dev,qa,prod]: ')
+    const envsRaw = process.env.VAULT_SETUP_ENVS
+      ? process.env.VAULT_SETUP_ENVS.trim()
+      : await prompt(rl, 'Default environments for new projects [dev,qa,prod]: ')
     const envListInput = envsRaw.trim() || 'dev,qa,prod'
     const environments = envListInput.split(',').map((e) => e.trim()).filter(Boolean)
     if (environments.length === 0) {

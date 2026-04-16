@@ -6,3 +6,4 @@ vault-state.json
 # Local test helpers — not production code.
 scripts-provision.mjs
 scripts-cleanup.mjs
+scripts-mcp-driver.mjs
