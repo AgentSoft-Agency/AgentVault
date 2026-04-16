@@ -119,6 +119,21 @@ async function main(): Promise<void> {
       await runDetect(process.argv.slice(3))
       break
     }
+    case 'add-agent': {
+      const { runAddAgent } = await import('./add-agent.js')
+      await runAddAgent(process.argv.slice(3))
+      break
+    }
+    case 'remove-agent': {
+      const { runRemoveAgent } = await import('./remove-agent.js')
+      await runRemoveAgent(process.argv.slice(3))
+      break
+    }
+    case 'roles': {
+      const { runRoles } = await import('./roles.js')
+      await runRoles(process.argv.slice(3))
+      break
+    }
     default:
       await startMcpServer()
   }
