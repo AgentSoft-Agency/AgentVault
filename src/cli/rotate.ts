@@ -1,7 +1,7 @@
 import { readFile, writeFile } from 'node:fs/promises'
-import { resolve } from 'node:path'
 import { parse, stringify } from 'yaml'
 import type { VaultConfig } from '../types.js'
+import { resolveConfigPath } from '../paths.js'
 
 // ---------------------------------------------------------------------------
 // Infisical REST helper
@@ -208,14 +208,20 @@ export async function runRotate(args: string[]): Promise<void> {
     process.exit(1)
   }
 
-  const configPath = resolve(process.cwd(), 'vault-config.yaml')
+  let configPath: string
+  try {
+    configPath = await resolveConfigPath()
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err))
+    process.exit(1)
+  }
 
   let config: VaultConfig
   try {
     config = await loadVaultConfig(configPath)
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
-    console.error(`Failed to load vault-config.yaml: ${msg}`)
+    console.error(`Failed to load vault-config.yaml at ${configPath}: ${msg}`)
     process.exit(1)
   }
 

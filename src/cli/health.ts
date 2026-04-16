@@ -1,8 +1,8 @@
 import { readFile } from 'node:fs/promises'
-import { resolve } from 'node:path'
 import { parse } from 'yaml'
 import { InfisicalSDK } from '@infisical/sdk'
 import type { VaultConfig } from '../types.js'
+import { resolveConfigPath } from '../paths.js'
 
 // ---------------------------------------------------------------------------
 // Config loading
@@ -56,17 +56,25 @@ export async function runHealth(): Promise<void> {
   console.log('agent-vault health check')
   console.log('========================')
 
-  const configPath = resolve(process.cwd(), 'vault-config.yaml')
-  let config: VaultConfig | null = null
+  // Resolve config path: VAULT_CONFIG_PATH > ./vault-config.yaml > ~/.config/agent-vault/vault-config.yaml
+  let configPath: string
+  try {
+    configPath = await resolveConfigPath()
+  } catch (err) {
+    console.log('Config: NOT FOUND')
+    console.log('')
+    console.log(err instanceof Error ? err.message : String(err))
+    process.exit(1)
+  }
 
-  // 1. Config status
-  process.stdout.write('Config (vault-config.yaml): ')
+  let config: VaultConfig | null = null
+  process.stdout.write(`Config (${configPath}): `)
   try {
     config = await loadVaultConfig(configPath)
     console.log('OK')
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
-    console.log(`MISSING or INVALID — ${msg}`)
+    console.log(`INVALID — ${msg}`)
     console.log('')
     console.log('Summary: config=FAILED')
     process.exit(1)

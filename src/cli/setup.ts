@@ -564,16 +564,15 @@ export async function runSetup(argv: string[] = []): Promise<void> {
       console.log('')
       console.log('  {')
       console.log('    "mcpServers": {')
-      console.log('      "agent-vault": {')
-      console.log('        "command": "agent-vault",')
-      console.log('        "env": { "VAULT_AGENT_ID": "<agent-name>" }')
-      console.log('      }')
+      console.log('      "agent-vault": { "command": "agent-vault" }')
       console.log('    }')
       console.log('  }')
       console.log('')
-      console.log(`The MCP server auto-discovers ${configPath} — no VAULT_CONFIG_PATH needed.`)
+      console.log(`The MCP server auto-discovers ${configPath} — no env vars needed.`)
+      console.log('Pass `agent: "<agent-name>"` on each tool call, OR set VAULT_DEFAULT_AGENT')
+      console.log('in the server env for a single-identity session.')
     } else {
-      console.log('Next: start the MCP with VAULT_AGENT_ID=<agent-name> and VAULT_CONFIG_PATH pointing here.')
+      console.log('Next: start the MCP and pass `agent: "<name>"` per call, or set VAULT_DEFAULT_AGENT.')
     }
   } catch (err) {
     rl.close()
