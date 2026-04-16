@@ -177,8 +177,8 @@ async function rotateAgent(
       }
     }
 
-    // Update config in memory
-    config.adapter.agentIdentities[agentName] = { clientId, clientSecret: newSecret }
+    // Update config in memory — preserve identityId so workspace-membership grants still work.
+    config.adapter.agentIdentities[agentName] = { identityId: identity.id, clientId, clientSecret: newSecret }
     console.log('OK')
     return true
   } catch (err) {

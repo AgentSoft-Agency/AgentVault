@@ -33,28 +33,35 @@ export interface AclConfig {
   overrides: AclOverride[]
 }
 
-export interface AdapterConfig {
-  type: string
-  connection: Record<string, string>
-  agentIdentities: Record<string, AgentIdentity>
-  // Workspace-admin identity used for project bootstrap (folder creation).
-  // Separate from per-agent identities because they lack folder-create permission.
-  adminIdentity?: AgentIdentity
-  // Environments managed by this vault (e.g. ["dev", "qa", "prod"]). Used when
-  // bootstrapping projects — folder trees are created in every listed env.
-  environments?: string[]
-}
-
 export interface AgentIdentity {
+  /** Infisical identity UUID — used to grant workspace memberships on project creation. */
+  identityId: string
   clientId: string
   clientSecret: string
 }
 
+export interface AdapterConfig {
+  type: string
+  connection: Record<string, string>
+  agentIdentities: Record<string, AgentIdentity>
+  /** Workspace-admin identity used for project bootstrap (workspace + env + folder creation). */
+  adminIdentity?: AgentIdentity
+  /** Default environments created for every new workspace (e.g. ["dev", "qa", "prod"]). */
+  environments?: string[]
+}
+
 export interface VaultConfig {
   adapter: AdapterConfig
-  defaultProject?: string
   defaultEnvironment?: string
   aclPath?: string
+  /** Path to the runtime state file. Defaults to ./vault-state.json next to vault-config.yaml. */
+  statePath?: string
+}
+
+/** Runtime state — mutable, updated when projects are created. Persisted separately from config. */
+export interface VaultState {
+  /** Maps agent-vault project names to backend workspace identifiers. */
+  workspaces: Record<string, string>
 }
 
 export interface ToolResult {

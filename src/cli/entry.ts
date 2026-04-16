@@ -7,6 +7,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import type { VaultConfig, AclConfig } from '../types.js'
 import { parseAclConfig } from '../acl/acl-config.js'
 import { Vault } from '../core/vault.js'
+import { StateStore } from '../state/state-store.js'
 import { createMcpServer } from '../mcp/server.js'
 
 async function readVersion(): Promise<string> {
@@ -31,9 +32,13 @@ async function loadAclConfig(aclPath: string): Promise<AclConfig> {
 
 function resolveAclPath(config: VaultConfig, configDir: string): string {
   if (config.aclPath) return resolve(configDir, config.aclPath)
-  // Default: vault-acl.default.yaml shipped with the package
   const __dirname = dirname(fileURLToPath(import.meta.url))
   return join(__dirname, '../../vault-acl.default.yaml')
+}
+
+function resolveStatePath(config: VaultConfig, configDir: string): string {
+  if (config.statePath) return resolve(configDir, config.statePath)
+  return resolve(configDir, 'vault-state.json')
 }
 
 async function startMcpServer(): Promise<void> {
@@ -51,21 +56,18 @@ async function startMcpServer(): Promise<void> {
 
   const resolvedConfigPath = resolve(configPath)
   const config = await loadVaultConfig(resolvedConfigPath)
-  const aclPath = resolveAclPath(config, dirname(resolvedConfigPath))
+  const configDir = dirname(resolvedConfigPath)
+  const aclPath = resolveAclPath(config, configDir)
   const aclConfig = await loadAclConfig(aclPath)
+  const statePath = resolveStatePath(config, configDir)
+  const state = await StateStore.load(statePath)
 
-  // Project and env are optional session defaults.
-  // Namespaces are fully qualified by the caller (e.g. "ecommerce/dev/backend/KEY");
-  // the env default is only consulted by the ACL when resolving the {env} template.
-  const defaultProject = process.env.VAULT_PROJECT ?? config.defaultProject
   const defaultEnvironment = process.env.VAULT_ENV ?? config.defaultEnvironment
 
-  // Dynamic adapter import based on config type
   const adapter = await createAdapter(config)
   await adapter.initialize(config.adapter)
 
-  const vault = new Vault(adapter, aclConfig, {
-    defaultProject,
+  const vault = new Vault(adapter, aclConfig, state, {
     defaultEnvironment,
     environments: config.adapter.environments,
   })
@@ -75,9 +77,7 @@ async function startMcpServer(): Promise<void> {
   const server = createMcpServer(vault, agentId, version)
   const transport = new StdioServerTransport()
 
-  const shutdown = async () => {
-    process.exit(0)
-  }
+  const shutdown = async () => process.exit(0)
   process.on('SIGINT', shutdown)
   process.on('SIGTERM', shutdown)
 

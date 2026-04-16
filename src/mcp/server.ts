@@ -9,8 +9,9 @@ export function createMcpServer(vault: Vault, agentId: string, version: string):
     {
       instructions: [
         'Secure vault for managing secrets (API keys, tokens, credentials).',
-        'Use vault_get to read secrets, vault_set to write, vault_list to discover.',
-        'Access is scoped by your agent identity and domain namespace.',
+        'Namespace format: {project}/{env}/{domain}/{key} — e.g. "ecommerce/dev/backend/STRIPE_KEY".',
+        'Use vault_get/vault_set/vault_list for secret CRUD. Use vault_create_project to bootstrap a new project.',
+        'Access is scoped by your agent identity, domain, and env.',
       ].join(' '),
     },
   )
@@ -20,7 +21,7 @@ export function createMcpServer(vault: Vault, agentId: string, version: string):
     {
       description: 'Read a secret by namespace and key',
       inputSchema: {
-        namespace: z.string().describe('Namespace path (e.g., "my-app/backend" or "global/agent/my-agent")'),
+        namespace: z.string().describe('Namespace path {project}/{env}/{domain}, e.g. "ecommerce/dev/backend"'),
         key: z.string().describe('Secret key name'),
       },
     },
@@ -91,8 +92,9 @@ export function createMcpServer(vault: Vault, agentId: string, version: string):
     'vault_create_project',
     {
       description:
-        'Bootstrap a new agent-vault project — creates folder tree ' +
-        '/{name}/{backend,frontend,mobile,devops,qa,shared} across all configured environments. ' +
+        'Bootstrap a new agent-vault project — creates a new Infisical workspace with ' +
+        'all configured environments (dev/qa/prod), grants all agent identities membership, ' +
+        'and creates the standard domain folder tree per env. ' +
         'Requires "create" permission (typically granted only to devops agents).',
       inputSchema: {
         name: z.string().describe('Project name (used as top-level folder, e.g. "ecommerce")'),

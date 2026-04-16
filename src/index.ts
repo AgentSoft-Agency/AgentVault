@@ -10,6 +10,7 @@ export type {
   AdapterConfig,
   AgentIdentity,
   VaultConfig,
+  VaultState,
   ToolResult,
 } from './types.js'
 
@@ -20,8 +21,11 @@ export type { VaultAdapter, AuthToken } from './ports/vault-adapter.port.js'
 export { parseAclConfig } from './acl/acl-config.js'
 export { AclEngine } from './acl/acl-engine.js'
 
+// State
+export { StateStore } from './state/state-store.js'
+
 // Core
-export { Vault } from './core/vault.js'
+export { Vault, parseNamespace } from './core/vault.js'
 export type { VaultOptions } from './core/vault.js'
 
 // Adapters

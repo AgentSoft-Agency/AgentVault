@@ -6,7 +6,7 @@ import { stringify } from 'yaml'
 import { parseAclConfig } from '../acl/acl-config.js'
 
 // ---------------------------------------------------------------------------
-// Prompt helper
+// Prompt helpers
 // ---------------------------------------------------------------------------
 
 function prompt(rl: readline.Interface, question: string): Promise<string> {
@@ -54,12 +54,8 @@ async function infisicalFetch<T = unknown>(opts: InfisicalFetchOptions): Promise
 }
 
 // ---------------------------------------------------------------------------
-// API operations
+// Identity provisioning
 // ---------------------------------------------------------------------------
-
-async function checkConnectivity(baseUrl: string, token: string): Promise<void> {
-  await infisicalFetch({ baseUrl, token, path: '/api/status' })
-}
 
 interface IdentityResult {
   identity: { id: string; name: string }
@@ -120,25 +116,12 @@ async function createClientSecret(
   return result.clientSecret.clientSecretValue
 }
 
-async function createFolder(
-  baseUrl: string,
-  token: string,
-  workspaceId: string,
-  environment: string,
-  name: string,
-  path: string,
-): Promise<void> {
-  await infisicalFetch({
-    baseUrl,
-    token,
-    method: 'POST',
-    path: '/api/v1/folders',
-    body: { workspaceId, environment, name, path },
-  })
+async function checkConnectivity(baseUrl: string, token: string): Promise<void> {
+  await infisicalFetch({ baseUrl, token, path: '/api/status' })
 }
 
 // ---------------------------------------------------------------------------
-// Load default ACL to discover agents
+// Default ACL discovery
 // ---------------------------------------------------------------------------
 
 async function loadDefaultAclAgents(): Promise<string[]> {
@@ -157,25 +140,29 @@ async function loadDefaultAclAgents(): Promise<string[]> {
 
 // ---------------------------------------------------------------------------
 // Main setup wizard
+//
+// v0.3.0 setup only provisions org-level identities — no workspace is created.
+// Workspaces (agent-vault projects) are created on-demand via the MCP tool
+// `vault_create_project` after the server starts.
 // ---------------------------------------------------------------------------
 
 export async function runSetup(): Promise<void> {
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout })
 
   console.log('')
-  console.log('agent-vault setup wizard')
-  console.log('========================')
-  console.log('This will provision Infisical identities for all agentflow agents.')
+  console.log('agent-vault setup wizard (v0.3.0)')
+  console.log('=================================')
+  console.log('Provisions Infisical identities at the org level. Projects are')
+  console.log('created later via the MCP tool `vault_create_project`.')
   console.log('')
 
   try {
-    // 1. Gather connection details
-    const baseUrl = await promptRequired(rl, 'Infisical URL (e.g. https://app.infisical.com): ')
-    const adminToken = await promptRequired(rl, 'Admin API token: ')
+    const baseUrl = await promptRequired(rl, 'Infisical URL (e.g. http://localhost:80): ')
+    const adminToken = await promptRequired(rl, 'Admin API token (user JWT or PAT): ')
     const organizationId = await promptRequired(rl, 'Organization ID: ')
-    const workspaceId = await promptRequired(rl, 'Project ID (workspace ID): ')
 
-    const envListInput = await promptRequired(rl, 'Environments (comma-separated, e.g. "dev,qa,prod"): ')
+    const envListPrompt = await prompt(rl, 'Default environments for new projects [dev,qa,prod]: ')
+    const envListInput = envListPrompt.trim() || 'dev,qa,prod'
     const environments = envListInput.split(',').map((e) => e.trim()).filter(Boolean)
     if (environments.length === 0) {
       console.error('At least one environment is required.')
@@ -183,20 +170,9 @@ export async function runSetup(): Promise<void> {
       process.exit(1)
     }
 
-    const defaultEnvPrompt = await prompt(rl, `Default environment for global/personal secrets [${environments[0]}]: `)
-    const defaultEnvironment = defaultEnvPrompt.trim() || environments[0]!
-    if (!environments.includes(defaultEnvironment)) {
-      console.error(`Default env "${defaultEnvironment}" is not in the environments list.`)
-      rl.close()
-      process.exit(1)
-    }
-
-    const projectNameInput = await prompt(rl, 'Initial project name (optional — devops can create projects later via MCP): ')
-    const projectName = projectNameInput.trim() || undefined
-
     rl.close()
 
-    // 2. Check connectivity
+    // Connectivity
     console.log('')
     process.stdout.write('Checking Infisical connectivity... ')
     try {
@@ -209,7 +185,7 @@ export async function runSetup(): Promise<void> {
       process.exit(1)
     }
 
-    // 3. Load agents from default ACL
+    // Load agents from default ACL
     console.log('')
     process.stdout.write('Loading default ACL config... ')
     let agents: string[]
@@ -223,53 +199,15 @@ export async function runSetup(): Promise<void> {
       process.exit(1)
     }
 
-    // 4. Create folders in Infisical
-    const domains = ['backend', 'frontend', 'mobile', 'devops', 'qa', 'shared']
-    console.log('')
-    console.log('Creating folders...')
-
-    // Global folder — lives in the default env (personal/shared namespaces are not env-scoped).
-    process.stdout.write(`  [${defaultEnvironment}] /global ... `)
-    try {
-      await createFolder(baseUrl, adminToken, workspaceId, defaultEnvironment, 'global', '/')
-      console.log('created')
-    } catch {
-      console.log('skipped (may already exist)')
-    }
-
-    // Project folders — created in every env so dev/qa/prod all have them.
-    if (projectName) {
-      for (const env of environments) {
-        process.stdout.write(`  [${env}] /${projectName} ... `)
-        try {
-          await createFolder(baseUrl, adminToken, workspaceId, env, projectName, '/')
-          console.log('created')
-        } catch {
-          console.log('skipped (may already exist)')
-        }
-        for (const domain of domains) {
-          process.stdout.write(`  [${env}] /${projectName}/${domain} ... `)
-          try {
-            await createFolder(baseUrl, adminToken, workspaceId, env, domain, `/${projectName}`)
-            console.log('created')
-          } catch {
-            console.log('skipped (may already exist)')
-          }
-        }
-      }
-    } else {
-      console.log('  (no initial project — devops can bootstrap one later via vault_create_project)')
-    }
-
-    // 5. Provision the admin identity (for project creation at runtime).
+    // Provision admin identity
     console.log('')
     console.log('Provisioning admin identity (vault-admin)...')
-    let adminIdentity: { clientId: string; clientSecret: string } | undefined
+    let adminIdentity: { identityId: string; clientId: string; clientSecret: string } | undefined
     try {
       const adminIdentityId = await createIdentity(baseUrl, adminToken, 'vault-admin', organizationId, 'admin')
       const adminClientId = await createUniversalAuth(baseUrl, adminToken, adminIdentityId)
       const adminClientSecret = await createClientSecret(baseUrl, adminToken, adminIdentityId)
-      adminIdentity = { clientId: adminClientId, clientSecret: adminClientSecret }
+      adminIdentity = { identityId: adminIdentityId, clientId: adminClientId, clientSecret: adminClientSecret }
       console.log('  vault-admin ... OK')
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
@@ -277,10 +215,10 @@ export async function runSetup(): Promise<void> {
       console.log('  Project creation via MCP will be unavailable until adminIdentity is set.')
     }
 
-    // 6. Provision per-agent machine identities and Universal Auth credentials
+    // Provision per-agent identities
     console.log('')
     console.log('Provisioning per-agent machine identities...')
-    const agentIdentities: Record<string, { clientId: string; clientSecret: string }> = {}
+    const agentIdentities: Record<string, { identityId: string; clientId: string; clientSecret: string }> = {}
     const failed: string[] = []
 
     for (const agentName of agents) {
@@ -290,7 +228,7 @@ export async function runSetup(): Promise<void> {
         const identityId = await createIdentity(baseUrl, adminToken, identityName, organizationId)
         const clientId = await createUniversalAuth(baseUrl, adminToken, identityId)
         const clientSecret = await createClientSecret(baseUrl, adminToken, identityId)
-        agentIdentities[agentName] = { clientId, clientSecret }
+        agentIdentities[agentName] = { identityId, clientId, clientSecret }
         console.log('OK')
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err)
@@ -302,43 +240,47 @@ export async function runSetup(): Promise<void> {
     if (failed.length > 0) {
       console.log('')
       console.log(`Warning: failed to provision ${failed.length} identities:`)
-      for (const name of failed) {
-        console.log(`  - ${name}`)
-      }
+      for (const name of failed) console.log(`  - ${name}`)
     }
 
-    // 7. Write vault-config.yaml
+    // Write config + empty state
     const configPath = resolve(process.cwd(), 'vault-config.yaml')
+    const statePath = resolve(process.cwd(), 'vault-state.json')
+
     const vaultConfig: Record<string, unknown> = {
       adapter: {
         type: 'infisical',
         connection: {
           siteUrl: baseUrl,
-          projectId: workspaceId,
-          environment: defaultEnvironment,
+          organizationId,
         },
         environments,
         agentIdentities,
         ...(adminIdentity ? { adminIdentity } : {}),
       },
-      defaultEnvironment,
-      ...(projectName ? { defaultProject: projectName } : {}),
+      defaultEnvironment: environments[0],
+      statePath: './vault-state.json',
     }
 
     const yamlContent = stringify(vaultConfig, { lineWidth: 0 })
     await writeFile(configPath, yamlContent, 'utf-8')
+    await writeFile(statePath, JSON.stringify({ workspaces: {} }, null, 2), 'utf-8')
 
     console.log('')
     console.log(`vault-config.yaml written to: ${configPath}`)
+    console.log(`vault-state.json  written to: ${statePath}`)
     console.log('')
     console.log('Setup complete.')
-    console.log(`  Environments:         ${environments.join(', ')}`)
-    console.log(`  Default environment:  ${defaultEnvironment}`)
-    console.log(`  Initial project:      ${projectName ?? '(none)'}`)
-    console.log(`  Admin identity:       ${adminIdentity ? 'provisioned' : 'FAILED (project creation disabled)'}`)
-    console.log(`  Agent identities:     ${agents.length - failed.length}/${agents.length}`)
+    console.log(`  Environments:       ${environments.join(', ')}`)
+    console.log(`  Default env:        ${environments[0]}`)
+    console.log(`  Admin identity:     ${adminIdentity ? 'provisioned' : 'FAILED'}`)
+    console.log(`  Agent identities:   ${agents.length - failed.length}/${agents.length}`)
+    console.log('')
+    console.log('Next steps:')
+    console.log('  1. Start the MCP server with VAULT_AGENT_ID=senior-devops-engineer')
+    console.log('  2. Call vault_create_project({ name: "<project>" }) from an agent to bootstrap a workspace')
     if (failed.length > 0) {
-      console.log('  Some identities failed — re-run setup or provision them manually.')
+      console.log('  3. Some identities failed — re-run setup or provision them manually.')
     }
   } catch (err) {
     rl.close()
