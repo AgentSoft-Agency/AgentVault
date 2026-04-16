@@ -38,6 +38,32 @@ export interface AclConfig {
    * registered at all, so the MCP client never sees it in tools/list.
    */
   tools?: Record<string, string[]>
+  /**
+   * Reusable role templates. Built-in roles (worker, planner, tester, devops,
+   * shared-reader, auditor, custom) are always available; user-defined roles listed
+   * here either extend the set or override built-ins of the same name.
+   */
+  roles?: Record<string, RoleDefinition>
+  /**
+   * Maps an agent name to a role name. When AclEngine loads, role rules get
+   * materialized into per-agent overrides + tool allow-lists, so the existing
+   * check() logic needs no change.
+   */
+  agentRoles?: Record<string, string>
+}
+
+/**
+ * Reusable permission template. When assigned to an agent via agentRoles:
+ *   - role.access entries are added as per-agent overrides (templates like {domain} are
+ *     resolved against the agent's domain at check-time)
+ *   - role.overrides entries are added as per-agent overrides (same agent scope)
+ *   - role.tools (if non-null) becomes the agent's tool allow-list
+ */
+export interface RoleDefinition {
+  access?: AclRule[]
+  overrides?: AclRule[]
+  /** null = no tool restriction; array = restrict to named tools. */
+  tools?: string[] | null
 }
 
 export interface AgentIdentity {

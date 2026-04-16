@@ -66,13 +66,14 @@ access:
     expect(() => parseAclConfig(yaml)).toThrow()
   })
 
-  it('throws on missing access rules', () => {
+  it('accepts missing access rules (v0.4.0: roles can provide them)', () => {
     const yaml = `
 domains:
   backend:
     - mid-backend-developer
 `
-    expect(() => parseAclConfig(yaml)).toThrow()
+    const config = parseAclConfig(yaml)
+    expect(config.access).toEqual([])
   })
 
   it('throws on invalid permission value', () => {
@@ -138,6 +139,104 @@ tools:
     - 42
 `
       expect(() => parseAclConfig(yaml)).toThrow(/auditor/)
+    })
+  })
+
+  // -------------------------------------------------------------------------
+  // Roles + agent_roles (v0.4.0)
+  // -------------------------------------------------------------------------
+
+  describe('roles and agent_roles', () => {
+    it('parses custom roles and agent_roles mapping', () => {
+      const yaml = `
+domains:
+  backend:
+    - backend-executor
+
+roles:
+  reviewer:
+    access:
+      - { namespace: "{project}/*", permissions: [read, list] }
+    tools: [vault_get, vault_list]
+  release-captain:
+    overrides:
+      - { namespace: "{project}/prod/*", permissions: [read, write, list] }
+    tools: null
+
+agent_roles:
+  backend-executor: reviewer
+`
+      const config = parseAclConfig(yaml)
+      expect(config.roles).toBeDefined()
+      expect(config.roles!.reviewer.access).toEqual([
+        { namespace: '{project}/*', permissions: ['read', 'list'] },
+      ])
+      expect(config.roles!.reviewer.tools).toEqual(['vault_get', 'vault_list'])
+      expect(config.roles!['release-captain'].tools).toBeNull()
+      expect(config.agentRoles).toEqual({ 'backend-executor': 'reviewer' })
+    })
+
+    it('accepts an empty access list (role-only config)', () => {
+      const yaml = `
+domains:
+  backend:
+    - backend-executor
+access: []
+agent_roles:
+  backend-executor: worker
+`
+      const config = parseAclConfig(yaml)
+      expect(config.access).toEqual([])
+      expect(config.agentRoles).toEqual({ 'backend-executor': 'worker' })
+    })
+
+    it('accepts config with no access section at all (roles provide all rules)', () => {
+      const yaml = `
+domains:
+  backend:
+    - backend-executor
+agent_roles:
+  backend-executor: worker
+`
+      const config = parseAclConfig(yaml)
+      expect(config.access).toEqual([])
+    })
+
+    it('throws when roles is not an object', () => {
+      const yaml = `
+domains:
+  backend:
+    - backend-executor
+access: []
+roles:
+  - not-an-object
+`
+      expect(() => parseAclConfig(yaml)).toThrow(/roles/)
+    })
+
+    it('throws when role.tools is not an array or null', () => {
+      const yaml = `
+domains:
+  backend:
+    - backend-executor
+access: []
+roles:
+  bad:
+    tools: "not-an-array"
+`
+      expect(() => parseAclConfig(yaml)).toThrow(/tools/)
+    })
+
+    it('throws when agent_roles value is not a string', () => {
+      const yaml = `
+domains:
+  backend:
+    - backend-executor
+access: []
+agent_roles:
+  backend-executor: 42
+`
+      expect(() => parseAclConfig(yaml)).toThrow(/agent_roles/)
     })
   })
 })

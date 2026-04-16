@@ -152,4 +152,128 @@ describe('AclEngine', () => {
       expect(acl.getAllowedTools('auditor')).toEqual(['vault_list'])
     })
   })
+
+  // -------------------------------------------------------------------------
+  // Roles (v0.4.0) — built-in + custom + agent_roles assignment
+  // -------------------------------------------------------------------------
+
+  describe('roles', () => {
+    const baseConfig: AclConfig = {
+      domains: {
+        backend: ['backend-executor', 'backend-planner'],
+        devops: ['devops-executor'],
+        shared: ['project-manager', 'auditor'],
+      },
+      access: [],
+      overrides: [],
+    }
+
+    it('materializes built-in worker role into per-agent overrides + no tool restriction', () => {
+      const acl = new AclEngine({
+        ...baseConfig,
+        agentRoles: { 'backend-executor': 'worker' },
+      })
+
+      expect(acl.check('backend-executor', 'myapp/dev/backend', 'write', 'dev')).toBe(true)
+      expect(acl.check('backend-executor', 'myapp/dev/backend/sub', 'delete', 'dev')).toBe(true)
+      expect(acl.check('backend-executor', 'myapp/dev/shared', 'read', 'dev')).toBe(true)
+      // Worker cannot write shared
+      expect(acl.check('backend-executor', 'myapp/dev/shared', 'write', 'dev')).toBe(false)
+      // Worker scoped to own domain — frontend denied
+      expect(acl.check('backend-executor', 'myapp/dev/frontend', 'read', 'dev')).toBe(false)
+
+      expect(acl.isToolAllowed('backend-executor', 'vault_set')).toBe(true)
+    })
+
+    it('materializes planner role as read-only with tool restriction', () => {
+      const acl = new AclEngine({
+        ...baseConfig,
+        agentRoles: { 'backend-planner': 'planner' },
+      })
+
+      expect(acl.check('backend-planner', 'myapp/dev/backend', 'read', 'dev')).toBe(true)
+      expect(acl.check('backend-planner', 'myapp/dev/backend', 'write', 'dev')).toBe(false)
+
+      expect(acl.isToolAllowed('backend-planner', 'vault_get')).toBe(true)
+      expect(acl.isToolAllowed('backend-planner', 'vault_set')).toBe(false)
+      expect(acl.isToolAllowed('backend-planner', 'vault_delete')).toBe(false)
+    })
+
+    it('materializes devops role as cross-env/domain override + create', () => {
+      const acl = new AclEngine({
+        ...baseConfig,
+        agentRoles: { 'devops-executor': 'devops' },
+      })
+
+      expect(acl.check('devops-executor', 'any-project/prod/backend', 'read', 'dev')).toBe(true)
+      expect(acl.check('devops-executor', 'any-project/prod/frontend', 'write', 'dev')).toBe(true)
+      expect(acl.check('devops-executor', 'new-proj/*', 'create', 'dev')).toBe(true)
+    })
+
+    it('materializes auditor as list-only tool set + list-only namespace perms', () => {
+      const acl = new AclEngine({
+        ...baseConfig,
+        agentRoles: { auditor: 'auditor' },
+      })
+
+      expect(acl.check('auditor', 'proj/dev/backend', 'list', 'dev')).toBe(true)
+      expect(acl.check('auditor', 'proj/dev/backend', 'read', 'dev')).toBe(false)
+
+      expect(acl.isToolAllowed('auditor', 'vault_list')).toBe(true)
+      expect(acl.isToolAllowed('auditor', 'vault_exists')).toBe(true)
+      expect(acl.isToolAllowed('auditor', 'vault_get')).toBe(false)
+    })
+
+    it('merges user-defined roles with built-ins; user overrides same-named built-in', () => {
+      const acl = new AclEngine({
+        ...baseConfig,
+        roles: {
+          // Custom role
+          reviewer: {
+            access: [{ namespace: '{project}/*', permissions: ['read', 'list'] }],
+            tools: ['vault_get', 'vault_list'],
+          },
+          // Override built-in auditor — narrower
+          auditor: {
+            access: [{ namespace: '{project}/dev/shared', permissions: ['list'] }],
+            tools: ['vault_list'],
+          },
+        },
+        agentRoles: { 'backend-executor': 'reviewer', auditor: 'auditor' },
+      })
+
+      // Custom role works
+      expect(acl.check('backend-executor', 'ecommerce/prod/mobile', 'read', 'dev')).toBe(true)
+      expect(acl.isToolAllowed('backend-executor', 'vault_set')).toBe(false)
+
+      // Built-in auditor is overridden — no longer grants `list` on {project}/*
+      expect(acl.check('auditor', 'proj/prod/backend', 'list', 'dev')).toBe(false)
+      // But still grants list on the narrower scope
+      expect(acl.check('auditor', 'proj/dev/shared', 'list', 'dev')).toBe(true)
+    })
+
+    it('throws when an agent is assigned an unknown role', () => {
+      expect(
+        () =>
+          new AclEngine({
+            ...baseConfig,
+            agentRoles: { 'backend-executor': 'nonexistent-role' },
+          }),
+      ).toThrow(/unknown role "nonexistent-role"/)
+    })
+
+    it('exposes role introspection methods', () => {
+      const acl = new AclEngine({
+        ...baseConfig,
+        roles: { mycustom: { tools: ['vault_get'] } },
+        agentRoles: { 'backend-executor': 'worker' },
+      })
+
+      expect(acl.listRoles()).toEqual(expect.arrayContaining(['worker', 'auditor', 'mycustom']))
+      expect(acl.getRole('backend-executor')).toBe('worker')
+      expect(acl.getRole('unassigned-agent')).toBeNull()
+      expect(acl.getRoleDefinition('mycustom')).toEqual({ tools: ['vault_get'] })
+      expect(acl.getRoleDefinition('does-not-exist')).toBeNull()
+    })
+  })
 })
