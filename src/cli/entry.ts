@@ -38,15 +38,10 @@ function resolveAclPath(config: VaultConfig, configDir: string): string {
 
 async function startMcpServer(): Promise<void> {
   const agentId = process.env.VAULT_AGENT_ID
-  const project = process.env.VAULT_PROJECT
   const configPath = process.env.VAULT_CONFIG_PATH
 
   if (!agentId) {
     console.error('VAULT_AGENT_ID environment variable is required')
-    process.exit(1)
-  }
-  if (!project) {
-    console.error('VAULT_PROJECT environment variable is required')
     process.exit(1)
   }
   if (!configPath) {
@@ -59,11 +54,21 @@ async function startMcpServer(): Promise<void> {
   const aclPath = resolveAclPath(config, dirname(resolvedConfigPath))
   const aclConfig = await loadAclConfig(aclPath)
 
+  // Project and env are optional session defaults.
+  // Namespaces are fully qualified by the caller (e.g. "ecommerce/dev/backend/KEY");
+  // the env default is only consulted by the ACL when resolving the {env} template.
+  const defaultProject = process.env.VAULT_PROJECT ?? config.defaultProject
+  const defaultEnvironment = process.env.VAULT_ENV ?? config.defaultEnvironment
+
   // Dynamic adapter import based on config type
   const adapter = await createAdapter(config)
   await adapter.initialize(config.adapter)
 
-  const vault = new Vault(adapter, aclConfig, project)
+  const vault = new Vault(adapter, aclConfig, {
+    defaultProject,
+    defaultEnvironment,
+    environments: config.adapter.environments,
+  })
   await vault.authenticate(agentId)
 
   const version = await readVersion()

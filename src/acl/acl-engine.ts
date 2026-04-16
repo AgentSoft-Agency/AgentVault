@@ -18,21 +18,21 @@ export class AclEngine {
     return this.agentToDomain.get(agentId) ?? null
   }
 
-  check(agentId: string, namespace: string, permission: Permission): boolean {
+  check(agentId: string, namespace: string, permission: Permission, agentEnv?: string): boolean {
     const domain = this.getDomain(agentId)
     if (!domain) return false
 
     // Check overrides first (most specific)
     for (const override of this.config.overrides) {
       if (override.agent !== agentId) continue
-      if (this.matchNamespace(override.namespace, namespace, agentId, domain)) {
+      if (this.matchNamespace(override.namespace, namespace, agentId, domain, agentEnv)) {
         if (override.permissions.includes(permission)) return true
       }
     }
 
     // Check access rules
     for (const rule of this.config.access) {
-      if (this.matchNamespace(rule.namespace, namespace, agentId, domain)) {
+      if (this.matchNamespace(rule.namespace, namespace, agentId, domain, agentEnv)) {
         if (rule.permissions.includes(permission)) return true
       }
     }
@@ -45,28 +45,36 @@ export class AclEngine {
     actual: string,
     agentId: string,
     domain: string,
+    agentEnv?: string,
   ): boolean {
     // Extract project from actual namespace (first segment)
     const actualParts = actual.split('/')
     const project = actualParts[0]
 
-    // Resolve template variables
+    // Resolve template variables.
+    // {self}, {domain}, {env} are agent-scoped — resolved from the agent's session context.
+    // {project} is request-scoped — resolved from the actual namespace being requested.
     let resolved = pattern
       .replace('{self}', agentId)
       .replace('{domain}', domain)
 
-    // {project} matches any project name in the first segment
+    // {env} resolves to the agent's pinned env. If the agent has no pinned env,
+    // leave the template literal (fails closed — no real path contains "{env}").
+    if (agentEnv !== undefined) {
+      resolved = resolved.replace('{env}', agentEnv)
+    }
+
     if (resolved.includes('{project}')) {
       resolved = resolved.replace('{project}', project)
     }
 
-    // Wildcard: {project}/* matches any namespace under that project
+    // Wildcard: trailing /* matches any path under that prefix.
     if (resolved.endsWith('/*')) {
       const prefix = resolved.slice(0, -2)
       return actual.startsWith(prefix + '/') || actual === prefix
     }
 
-    // Check for prefix match (namespace/key should match namespace pattern)
+    // Exact or prefix match (namespace matches namespace/more-segments).
     if (actual === resolved || actual.startsWith(resolved + '/')) {
       return true
     }

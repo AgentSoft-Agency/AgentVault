@@ -1,7 +1,7 @@
 import { parse } from 'yaml'
 import type { AclConfig, Permission } from '../types.js'
 
-const VALID_PERMISSIONS: Permission[] = ['read', 'write', 'delete', 'list']
+const VALID_PERMISSIONS: Permission[] = ['read', 'write', 'delete', 'list', 'create']
 
 export function parseAclConfig(yamlContent: string): AclConfig {
   const raw = parse(yamlContent)

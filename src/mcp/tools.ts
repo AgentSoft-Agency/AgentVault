@@ -94,3 +94,23 @@ export async function handleExists(
     }
   }
 }
+
+export async function handleCreateProject(
+  vault: Vault,
+  agentId: string,
+  params: { name: string },
+): Promise<ToolResult> {
+  try {
+    await vault.createProject(agentId, params.name)
+    return {
+      content: [
+        { type: 'text', text: `Project "${params.name}" created — folder tree provisioned across all configured environments.` },
+      ],
+    }
+  } catch (err) {
+    return {
+      isError: true,
+      content: [{ type: 'text', text: err instanceof Error ? err.message : String(err) }],
+    }
+  }
+}

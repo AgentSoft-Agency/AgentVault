@@ -22,6 +22,7 @@ export { AclEngine } from './acl/acl-engine.js'
 
 // Core
 export { Vault } from './core/vault.js'
+export type { VaultOptions } from './core/vault.js'
 
 // Adapters
 export { InfisicalAdapter } from './adapters/infisical.adapter.js'

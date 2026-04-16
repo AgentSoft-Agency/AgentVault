@@ -1,5 +1,15 @@
-# Default ACL configuration for agent-vault
-# Maps agentflow agents to domain namespaces
+# Default ACL configuration for agent-vault v0.2.0
+#
+# Namespace hierarchy: {project}/{env}/{domain}/{key}
+#   - {project}        — agent-vault project (e.g. "ecommerce")
+#   - {env}            — agent's pinned environment (dev, qa, prod)
+#   - {domain}         — domain folder within the project (backend, frontend, ...)
+#
+# Template variables in rules:
+#   - {self}    — agent's own id (personal namespace)
+#   - {domain}  — agent's domain (from the domain map below)
+#   - {env}     — agent's pinned env (from VAULT_ENV or config.defaultEnvironment)
+#   - {project} — resolved from the requested namespace (any project)
 
 domains:
   backend:
@@ -32,23 +42,24 @@ domains:
     - auditor
 
 access:
-  # Every agent can read/write their global personal space
+  # Personal vault — every agent can fully manage their own keys.
   - namespace: "global/agent/{self}"
     permissions: [read, write, delete, list]
 
-  # Every agent can read shared project secrets
-  - namespace: "{project}/shared"
+  # Shared secrets within the agent's pinned env — read-only for everyone.
+  - namespace: "{project}/{env}/shared"
     permissions: [read, list]
 
-  # Domain agents get full access to their domain
-  - namespace: "{project}/{domain}"
+  # Domain secrets — full CRUD on the agent's own domain/env.
+  - namespace: "{project}/{env}/{domain}"
     permissions: [read, write, delete, list]
 
 overrides:
-  # Devops can read all domains (needs access to deploy everything)
+  # Devops agents get cross-env, cross-domain access plus project creation.
+  # {project}/* spans all envs (dev/qa/prod) and all domains under a project.
   - agent: senior-devops-engineer
     namespace: "{project}/*"
-    permissions: [read, list]
+    permissions: [read, write, delete, list, create]
   - agent: devops-engineer
     namespace: "{project}/*"
-    permissions: [read, list]
+    permissions: [read, write, delete, list, create]

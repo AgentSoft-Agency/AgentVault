@@ -3,27 +3,59 @@ import type { VaultAdapter, AuthToken } from '../ports/vault-adapter.port.js'
 import type { Secret, SecretMetadata, AdapterConfig } from '../types.js'
 
 // ---------------------------------------------------------------------------
-// Internal token shape — wraps the authenticated SDK instance
+// Token shapes
+//
+// Two distinct token kinds:
+//   - 'agent' — per-agent Universal Auth login wrapped in an SDK instance. Used
+//     for secret CRUD (get/set/delete/list/exists). Scoped by Infisical to
+//     whatever the per-agent machine identity is allowed to read.
+//   - 'admin' — workspace-admin Universal Auth login surfaced as a raw access
+//     token. Used for folder creation (project bootstrap), which the SDK does
+//     not expose and which per-agent identities typically lack permission for.
 // ---------------------------------------------------------------------------
 
-interface InfisicalToken extends AuthToken {
+interface InfisicalAgentToken extends AuthToken {
+  _kind: 'agent'
   _sdk: InfisicalSDK
 }
 
-function assertInfisicalToken(token: AuthToken): InfisicalToken {
-  if (!('_sdk' in token)) {
-    throw new Error('Invalid token: expected InfisicalToken with _sdk property')
+interface InfisicalAdminToken extends AuthToken {
+  _kind: 'admin'
+  _accessToken: string
+}
+
+function assertAgentToken(token: AuthToken): InfisicalAgentToken {
+  if ((token as InfisicalAgentToken)._kind !== 'agent') {
+    throw new Error('Expected agent token for secret operation, got admin token')
   }
-  return token as InfisicalToken
+  return token as InfisicalAgentToken
+}
+
+function assertAdminToken(token: AuthToken): InfisicalAdminToken {
+  if ((token as InfisicalAdminToken)._kind !== 'admin') {
+    throw new Error('Expected admin token for workspace operation, got agent token')
+  }
+  return token as InfisicalAdminToken
 }
 
 // ---------------------------------------------------------------------------
 // Path parsing
+//
+// agent-vault namespace → (env, folderPath, secretName) for Infisical.
+// Two shapes:
+//   - global/...           — no env dimension; uses default env + full folder
+//   - {project}/{env}/...  — env is second segment; folder omits env
 // ---------------------------------------------------------------------------
 
 export interface ParsedPath {
-  secretName: string
+  env: string | null
   secretPath: string
+  secretName: string
+}
+
+export interface ParsedNamespace {
+  env: string | null
+  folderPath: string
 }
 
 // ---------------------------------------------------------------------------
@@ -33,36 +65,35 @@ export interface ParsedPath {
 export class InfisicalAdapter implements VaultAdapter {
   private siteUrl = 'https://app.infisical.com'
   private projectId = ''
-  private environment = 'dev'
+  private defaultEnvironment = 'dev'
   private config!: AdapterConfig
 
   // -------------------------------------------------------------------------
-  // VaultAdapter — initialize
+  // initialize
   // -------------------------------------------------------------------------
 
   async initialize(config: AdapterConfig): Promise<void> {
     this.config = config
     this.siteUrl = config.connection.siteUrl ?? 'https://app.infisical.com'
     this.projectId = config.connection.projectId ?? ''
-    this.environment = config.connection.environment ?? 'dev'
+    this.defaultEnvironment = config.connection.environment ?? 'dev'
   }
 
   // -------------------------------------------------------------------------
-  // VaultAdapter — healthCheck
+  // healthCheck
   // -------------------------------------------------------------------------
 
   async healthCheck(): Promise<boolean> {
     try {
-      // Use the first configured identity for the health check
       const agentIds = Object.keys(this.config.agentIdentities)
       if (agentIds.length === 0) return false
 
       const token = await this.authenticate(agentIds[0]!)
-      const sdk = assertInfisicalToken(token)._sdk
+      const sdk = assertAgentToken(token)._sdk
 
       await sdk.secrets().listSecrets({
         projectId: this.projectId,
-        environment: this.environment,
+        environment: this.defaultEnvironment,
         secretPath: '/',
       })
 
@@ -73,7 +104,7 @@ export class InfisicalAdapter implements VaultAdapter {
   }
 
   // -------------------------------------------------------------------------
-  // VaultAdapter — authenticate
+  // authenticate (per-agent)
   // -------------------------------------------------------------------------
 
   async authenticate(agentId: string): Promise<AuthToken> {
@@ -83,27 +114,55 @@ export class InfisicalAdapter implements VaultAdapter {
     }
 
     const sdk = new InfisicalSDK({ siteUrl: this.siteUrl })
-
     await sdk.auth().universalAuth.login({
       clientId: identity.clientId,
       clientSecret: identity.clientSecret,
     })
 
-    return { _sdk: sdk } satisfies InfisicalToken
+    return { _kind: 'agent', _sdk: sdk } satisfies InfisicalAgentToken
   }
 
   // -------------------------------------------------------------------------
-  // VaultAdapter — get
+  // authenticateAdmin (workspace-admin, for folder ops)
+  // -------------------------------------------------------------------------
+
+  async authenticateAdmin(): Promise<AuthToken> {
+    const admin = this.config.adminIdentity
+    if (!admin) {
+      throw new Error(
+        'No adminIdentity configured in vault-config.yaml. ' +
+          'Project creation requires a workspace-admin machine identity. ' +
+          'Re-run `agent-vault setup` to provision one.',
+      )
+    }
+
+    const url = `${this.siteUrl.replace(/\/$/, '')}/api/v1/auth/universal-auth/login`
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clientId: admin.clientId, clientSecret: admin.clientSecret }),
+    })
+    if (!res.ok) {
+      const text = await res.text().catch(() => '')
+      throw new Error(`Admin Universal Auth login failed: ${res.status} ${text}`)
+    }
+    const { accessToken } = (await res.json()) as { accessToken: string }
+
+    return { _kind: 'admin', _accessToken: accessToken } satisfies InfisicalAdminToken
+  }
+
+  // -------------------------------------------------------------------------
+  // get
   // -------------------------------------------------------------------------
 
   async get(token: AuthToken, path: string): Promise<Secret | null> {
-    const { _sdk: sdk } = assertInfisicalToken(token)
-    const { secretName, secretPath } = this.parsePath(path)
+    const { _sdk: sdk } = assertAgentToken(token)
+    const { env, secretPath, secretName } = this.parsePath(path)
 
     try {
       const secret = await sdk.secrets().getSecret({
         projectId: this.projectId,
-        environment: this.environment,
+        environment: env ?? this.defaultEnvironment,
         secretName,
         secretPath,
         viewSecretValue: true,
@@ -124,29 +183,28 @@ export class InfisicalAdapter implements VaultAdapter {
   }
 
   // -------------------------------------------------------------------------
-  // VaultAdapter — set
+  // set
   // -------------------------------------------------------------------------
 
   async set(token: AuthToken, path: string, value: string, metadata?: SecretMetadata): Promise<void> {
-    const { _sdk: sdk } = assertInfisicalToken(token)
-    const { secretName, secretPath } = this.parsePath(path)
+    const { _sdk: sdk } = assertAgentToken(token)
+    const { env, secretPath, secretName } = this.parsePath(path)
+    const environment = env ?? this.defaultEnvironment
 
     const existing = await this.get(token, path)
 
     if (existing === null) {
-      // Create
       await sdk.secrets().createSecret(secretName, {
         projectId: this.projectId,
-        environment: this.environment,
+        environment,
         secretPath,
         secretValue: value,
         secretComment: metadata?.description,
       })
     } else {
-      // Update
       await sdk.secrets().updateSecret(secretName, {
         projectId: this.projectId,
-        environment: this.environment,
+        environment,
         secretPath,
         secretValue: value,
         secretComment: metadata?.description,
@@ -155,33 +213,33 @@ export class InfisicalAdapter implements VaultAdapter {
   }
 
   // -------------------------------------------------------------------------
-  // VaultAdapter — delete
+  // delete
   // -------------------------------------------------------------------------
 
   async delete(token: AuthToken, path: string): Promise<void> {
-    const { _sdk: sdk } = assertInfisicalToken(token)
-    const { secretName, secretPath } = this.parsePath(path)
+    const { _sdk: sdk } = assertAgentToken(token)
+    const { env, secretPath, secretName } = this.parsePath(path)
 
     await sdk.secrets().deleteSecret(secretName, {
       projectId: this.projectId,
-      environment: this.environment,
+      environment: env ?? this.defaultEnvironment,
       secretPath,
     })
   }
 
   // -------------------------------------------------------------------------
-  // VaultAdapter — list
+  // list
   // -------------------------------------------------------------------------
 
   async list(token: AuthToken, namespace: string): Promise<string[]> {
-    const { _sdk: sdk } = assertInfisicalToken(token)
-    const secretPath = '/' + namespace.replace(/^\//, '')
+    const { _sdk: sdk } = assertAgentToken(token)
+    const { env, folderPath } = this.parseNamespace(namespace)
 
     try {
       const response = await sdk.secrets().listSecrets({
         projectId: this.projectId,
-        environment: this.environment,
-        secretPath,
+        environment: env ?? this.defaultEnvironment,
+        secretPath: folderPath,
       })
 
       return (response.secrets ?? []).map((s) => s.secretKey)
@@ -191,7 +249,7 @@ export class InfisicalAdapter implements VaultAdapter {
   }
 
   // -------------------------------------------------------------------------
-  // VaultAdapter — exists
+  // exists
   // -------------------------------------------------------------------------
 
   async exists(token: AuthToken, path: string): Promise<boolean> {
@@ -200,14 +258,110 @@ export class InfisicalAdapter implements VaultAdapter {
   }
 
   // -------------------------------------------------------------------------
-  // parsePath (public for testing)
+  // createProject — creates /{projectName}/{domain} folders across all envs.
+  //
+  // Assumes `environments` matches actual Infisical env slugs in the workspace.
+  // Infisical envs are workspace-level and must exist beforehand; this method
+  // creates folders within each env, not the envs themselves.
+  // -------------------------------------------------------------------------
+
+  async createProject(token: AuthToken, projectName: string, environments: string[]): Promise<void> {
+    const { _accessToken } = assertAdminToken(token)
+
+    const domains = ['backend', 'frontend', 'mobile', 'devops', 'qa', 'shared']
+
+    for (const env of environments) {
+      // Create the project root folder first (/projectName). Non-fatal if it
+      // already exists — Infisical returns 400-class for duplicates.
+      await this.createFolderIgnoreConflict(_accessToken, env, projectName, '/')
+
+      // Then create each domain folder under the project.
+      for (const domain of domains) {
+        await this.createFolderIgnoreConflict(_accessToken, env, domain, `/${projectName}`)
+      }
+    }
+  }
+
+  private async createFolderIgnoreConflict(
+    accessToken: string,
+    environment: string,
+    name: string,
+    path: string,
+  ): Promise<void> {
+    const url = `${this.siteUrl.replace(/\/$/, '')}/api/v1/folders`
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        workspaceId: this.projectId,
+        environment,
+        name,
+        path,
+      }),
+    })
+
+    if (!res.ok) {
+      const text = await res.text().catch(() => '')
+      // Conflict (folder exists) is acceptable — project creation is idempotent.
+      if (res.status === 400 || res.status === 409) return
+      throw new Error(`Folder creation failed (${environment}${path}/${name}): ${res.status} ${text}`)
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Path parsing (public for testing)
   // -------------------------------------------------------------------------
 
   parsePath(path: string): ParsedPath {
-    const parts = path.split('/')
+    const parts = path.split('/').filter(Boolean)
+    if (parts.length === 0) {
+      return { env: null, secretPath: '/', secretName: '' }
+    }
+
     const secretName = parts[parts.length - 1]!
     const folderParts = parts.slice(0, -1)
+
+    // global/... — no env dimension, keep full folder path.
+    if (folderParts[0] === 'global') {
+      const secretPath = folderParts.length > 0 ? '/' + folderParts.join('/') : '/'
+      return { env: null, secretPath, secretName }
+    }
+
+    // {project}/{env}/... — extract env, drop it from folder path.
+    if (folderParts.length >= 2) {
+      const project = folderParts[0]!
+      const env = folderParts[1]!
+      const rest = folderParts.slice(2)
+      const secretPath = rest.length > 0 ? `/${project}/${rest.join('/')}` : `/${project}`
+      return { env, secretPath, secretName }
+    }
+
+    // Single-segment folder — fall back to no env, use folder as-is.
     const secretPath = folderParts.length > 0 ? '/' + folderParts.join('/') : '/'
-    return { secretName, secretPath }
+    return { env: null, secretPath, secretName }
+  }
+
+  parseNamespace(namespace: string): ParsedNamespace {
+    const parts = namespace.split('/').filter(Boolean)
+    if (parts.length === 0) {
+      return { env: null, folderPath: '/' }
+    }
+
+    if (parts[0] === 'global') {
+      return { env: null, folderPath: '/' + parts.join('/') }
+    }
+
+    if (parts.length >= 2) {
+      const project = parts[0]!
+      const env = parts[1]!
+      const rest = parts.slice(2)
+      const folderPath = rest.length > 0 ? `/${project}/${rest.join('/')}` : `/${project}`
+      return { env, folderPath }
+    }
+
+    return { env: null, folderPath: '/' + parts.join('/') }
   }
 }

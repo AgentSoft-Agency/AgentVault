@@ -36,6 +36,10 @@ vi.mock('@infisical/sdk', () => ({
   InfisicalSDK: MockInfisicalSDK,
 }))
 
+// Mock fetch globally for the admin REST endpoints (login + folders).
+const mockFetch = vi.fn()
+vi.stubGlobal('fetch', mockFetch)
+
 // Import adapter AFTER mocking
 const { InfisicalAdapter } = await import('../../src/adapters/infisical.adapter.js')
 
@@ -52,12 +56,22 @@ function makeConfig(overrides: Partial<AdapterConfig> = {}): AdapterConfig {
       environment: 'production',
       ...overrides.connection,
     },
+    environments: overrides.environments ?? ['dev', 'qa', 'prod'],
     agentIdentities: {
       'my-agent': { clientId: 'cid-123', clientSecret: 'csec-456' },
       ...overrides.agentIdentities,
     },
     ...overrides,
   }
+}
+
+function jsonResponse(body: unknown, init: { ok?: boolean; status?: number } = {}) {
+  return {
+    ok: init.ok ?? true,
+    status: init.status ?? 200,
+    json: async () => body,
+    text: async () => JSON.stringify(body),
+  } as Response
 }
 
 // ---------------------------------------------------------------------------
@@ -69,8 +83,6 @@ describe('InfisicalAdapter', () => {
 
   beforeEach(async () => {
     vi.clearAllMocks()
-
-    // Default: login resolves successfully
     mockLogin.mockResolvedValue(undefined)
 
     adapter = new InfisicalAdapter()
@@ -78,28 +90,94 @@ describe('InfisicalAdapter', () => {
   })
 
   // -------------------------------------------------------------------------
-  // parsePath
+  // parsePath — v0.2.0 4-segment path semantics
   // -------------------------------------------------------------------------
 
   describe('parsePath', () => {
-    it('splits a deep path into secretName + secretPath', () => {
-      const result = adapter.parsePath('my-app/backend/KEY_NAME')
-      expect(result).toEqual({ secretName: 'KEY_NAME', secretPath: '/my-app/backend' })
+    it('extracts env from second segment of a project path', () => {
+      const result = adapter.parsePath('my-app/prod/backend/KEY_NAME')
+      expect(result).toEqual({
+        env: 'prod',
+        secretName: 'KEY_NAME',
+        secretPath: '/my-app/backend',
+      })
+    })
+
+    it('handles nested folders within a domain', () => {
+      const result = adapter.parsePath('my-app/dev/backend/stripe/SIGNING_KEY')
+      expect(result).toEqual({
+        env: 'dev',
+        secretName: 'SIGNING_KEY',
+        secretPath: '/my-app/backend/stripe',
+      })
+    })
+
+    it('strips env for project root with no domain', () => {
+      const result = adapter.parsePath('my-app/dev/KEY')
+      expect(result).toEqual({
+        env: 'dev',
+        secretName: 'KEY',
+        secretPath: '/my-app',
+      })
+    })
+
+    it('does not extract env for global paths', () => {
+      const result = adapter.parsePath('global/agent/devops-engineer/GITHUB_TOKEN')
+      expect(result).toEqual({
+        env: null,
+        secretName: 'GITHUB_TOKEN',
+        secretPath: '/global/agent/devops-engineer',
+      })
     })
 
     it('handles a single-segment path (root secret)', () => {
       const result = adapter.parsePath('TOP_LEVEL_KEY')
-      expect(result).toEqual({ secretName: 'TOP_LEVEL_KEY', secretPath: '/' })
+      expect(result).toEqual({
+        env: null,
+        secretName: 'TOP_LEVEL_KEY',
+        secretPath: '/',
+      })
     })
 
-    it('handles two-segment path', () => {
+    it('handles a two-segment path as folder+key with no env', () => {
       const result = adapter.parsePath('my-app/DB_URL')
-      expect(result).toEqual({ secretName: 'DB_URL', secretPath: '/my-app' })
+      expect(result).toEqual({
+        env: null,
+        secretName: 'DB_URL',
+        secretPath: '/my-app',
+      })
     })
   })
 
   // -------------------------------------------------------------------------
-  // authenticate
+  // parseNamespace — folder listing (no trailing key)
+  // -------------------------------------------------------------------------
+
+  describe('parseNamespace', () => {
+    it('extracts env from project namespace', () => {
+      expect(adapter.parseNamespace('my-app/prod/backend')).toEqual({
+        env: 'prod',
+        folderPath: '/my-app/backend',
+      })
+    })
+
+    it('handles project root (project + env only)', () => {
+      expect(adapter.parseNamespace('my-app/prod')).toEqual({
+        env: 'prod',
+        folderPath: '/my-app',
+      })
+    })
+
+    it('leaves global namespace env-less', () => {
+      expect(adapter.parseNamespace('global/agent/devops-engineer')).toEqual({
+        env: null,
+        folderPath: '/global/agent/devops-engineer',
+      })
+    })
+  })
+
+  // -------------------------------------------------------------------------
+  // authenticate — per-agent
   // -------------------------------------------------------------------------
 
   describe('authenticate', () => {
@@ -107,12 +185,8 @@ describe('InfisicalAdapter', () => {
       const token = await adapter.authenticate('my-agent')
 
       expect(mockLogin).toHaveBeenCalledWith({ clientId: 'cid-123', clientSecret: 'csec-456' })
-      // Token must carry the SDK instance
+      expect(token).toMatchObject({ _kind: 'agent' })
       expect(token).toHaveProperty('_sdk')
-      // The SDK instance should expose auth and secrets (from our mock constructor)
-      const sdk = (token as { _sdk: { auth: () => unknown; secrets: () => unknown } })._sdk
-      expect(typeof sdk.auth).toBe('function')
-      expect(typeof sdk.secrets).toBe('function')
     })
 
     it('throws for an unknown agent', async () => {
@@ -123,7 +197,38 @@ describe('InfisicalAdapter', () => {
   })
 
   // -------------------------------------------------------------------------
-  // get
+  // authenticateAdmin
+  // -------------------------------------------------------------------------
+
+  describe('authenticateAdmin', () => {
+    it('throws when adminIdentity is not configured', async () => {
+      await expect(adapter.authenticateAdmin()).rejects.toThrow(/No adminIdentity configured/)
+    })
+
+    it('performs Universal Auth login via REST and returns admin token', async () => {
+      adapter = new InfisicalAdapter()
+      await adapter.initialize(
+        makeConfig({
+          adminIdentity: { clientId: 'admin-cid', clientSecret: 'admin-csec' },
+        }),
+      )
+      mockFetch.mockResolvedValueOnce(jsonResponse({ accessToken: 'admin-access-token' }))
+
+      const token = await adapter.authenticateAdmin()
+
+      expect(mockFetch).toHaveBeenCalledWith(
+        'https://app.infisical.com/api/v1/auth/universal-auth/login',
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({ clientId: 'admin-cid', clientSecret: 'admin-csec' }),
+        }),
+      )
+      expect(token).toMatchObject({ _kind: 'admin', _accessToken: 'admin-access-token' })
+    })
+  })
+
+  // -------------------------------------------------------------------------
+  // get — env pulled from path
   // -------------------------------------------------------------------------
 
   describe('get', () => {
@@ -133,7 +238,7 @@ describe('InfisicalAdapter', () => {
       token = await adapter.authenticate('my-agent')
     })
 
-    it('returns a Secret when the SDK returns a value', async () => {
+    it('uses env from path and returns a Secret when the SDK returns a value', async () => {
       mockGetSecret.mockResolvedValue({
         secretKey: 'API_KEY',
         secretValue: 'super-secret',
@@ -141,11 +246,11 @@ describe('InfisicalAdapter', () => {
         createdAt: '2024-01-01',
       })
 
-      const result = await adapter.get(token, 'my-app/backend/API_KEY')
+      const result = await adapter.get(token, 'my-app/prod/backend/API_KEY')
 
       expect(mockGetSecret).toHaveBeenCalledWith({
         projectId: 'proj-abc',
-        environment: 'production',
+        environment: 'prod',
         secretName: 'API_KEY',
         secretPath: '/my-app/backend',
         viewSecretValue: true,
@@ -156,10 +261,24 @@ describe('InfisicalAdapter', () => {
       })
     })
 
+    it('falls back to default environment for global paths', async () => {
+      mockGetSecret.mockResolvedValue({ secretKey: 'GITHUB_TOKEN', secretValue: 'ghp_xxx' })
+
+      await adapter.get(token, 'global/agent/my-agent/GITHUB_TOKEN')
+
+      expect(mockGetSecret).toHaveBeenCalledWith(
+        expect.objectContaining({
+          environment: 'production',
+          secretPath: '/global/agent/my-agent',
+          secretName: 'GITHUB_TOKEN',
+        }),
+      )
+    })
+
     it('returns null when the secret is not found (SDK throws)', async () => {
       mockGetSecret.mockRejectedValue(new Error('Secret not found'))
 
-      const result = await adapter.get(token, 'my-app/backend/MISSING_KEY')
+      const result = await adapter.get(token, 'my-app/prod/backend/MISSING_KEY')
 
       expect(result).toBeNull()
     })
@@ -167,7 +286,7 @@ describe('InfisicalAdapter', () => {
     it('returns null when secretValue is undefined', async () => {
       mockGetSecret.mockResolvedValue({ secretKey: 'KEY', secretValue: undefined })
 
-      const result = await adapter.get(token, 'my-app/backend/KEY')
+      const result = await adapter.get(token, 'my-app/prod/backend/KEY')
 
       expect(result).toBeNull()
     })
@@ -184,18 +303,17 @@ describe('InfisicalAdapter', () => {
       token = await adapter.authenticate('my-agent')
     })
 
-    it('creates a new secret when one does not exist', async () => {
-      // get returns null → create
+    it('creates a new secret when one does not exist, using env from path', async () => {
       mockGetSecret.mockRejectedValue(new Error('not found'))
       mockCreateSecret.mockResolvedValue({})
 
-      await adapter.set(token, 'my-app/backend/NEW_KEY', 'new-value', {
+      await adapter.set(token, 'my-app/prod/backend/NEW_KEY', 'new-value', {
         description: 'fresh secret',
       })
 
       expect(mockCreateSecret).toHaveBeenCalledWith('NEW_KEY', {
         projectId: 'proj-abc',
-        environment: 'production',
+        environment: 'prod',
         secretPath: '/my-app/backend',
         secretValue: 'new-value',
         secretComment: 'fresh secret',
@@ -204,15 +322,14 @@ describe('InfisicalAdapter', () => {
     })
 
     it('updates an existing secret when one already exists', async () => {
-      // get returns a value → update
       mockGetSecret.mockResolvedValue({ secretKey: 'EXISTING_KEY', secretValue: 'old-value' })
       mockUpdateSecret.mockResolvedValue({})
 
-      await adapter.set(token, 'my-app/backend/EXISTING_KEY', 'updated-value')
+      await adapter.set(token, 'my-app/prod/backend/EXISTING_KEY', 'updated-value')
 
       expect(mockUpdateSecret).toHaveBeenCalledWith('EXISTING_KEY', {
         projectId: 'proj-abc',
-        environment: 'production',
+        environment: 'prod',
         secretPath: '/my-app/backend',
         secretValue: 'updated-value',
         secretComment: undefined,
@@ -226,15 +343,15 @@ describe('InfisicalAdapter', () => {
   // -------------------------------------------------------------------------
 
   describe('delete', () => {
-    it('calls SDK deleteSecret with correct params', async () => {
+    it('calls SDK deleteSecret with env from path', async () => {
       const token = await adapter.authenticate('my-agent')
       mockDeleteSecret.mockResolvedValue({})
 
-      await adapter.delete(token, 'my-app/backend/OLD_KEY')
+      await adapter.delete(token, 'my-app/prod/backend/OLD_KEY')
 
       expect(mockDeleteSecret).toHaveBeenCalledWith('OLD_KEY', {
         projectId: 'proj-abc',
-        environment: 'production',
+        environment: 'prod',
         secretPath: '/my-app/backend',
       })
     })
@@ -245,7 +362,7 @@ describe('InfisicalAdapter', () => {
   // -------------------------------------------------------------------------
 
   describe('list', () => {
-    it('returns array of secret key names', async () => {
+    it('returns array of secret key names using env from namespace', async () => {
       const token = await adapter.authenticate('my-agent')
       mockListSecrets.mockResolvedValue({
         secrets: [
@@ -254,11 +371,11 @@ describe('InfisicalAdapter', () => {
         ],
       })
 
-      const result = await adapter.list(token, 'my-app/backend')
+      const result = await adapter.list(token, 'my-app/prod/backend')
 
       expect(mockListSecrets).toHaveBeenCalledWith({
         projectId: 'proj-abc',
-        environment: 'production',
+        environment: 'prod',
         secretPath: '/my-app/backend',
       })
       expect(result).toEqual(['KEY_A', 'KEY_B'])
@@ -268,7 +385,7 @@ describe('InfisicalAdapter', () => {
       const token = await adapter.authenticate('my-agent')
       mockListSecrets.mockResolvedValue({ secrets: [] })
 
-      const result = await adapter.list(token, 'my-app/backend')
+      const result = await adapter.list(token, 'my-app/prod/backend')
 
       expect(result).toEqual([])
     })
@@ -277,7 +394,7 @@ describe('InfisicalAdapter', () => {
       const token = await adapter.authenticate('my-agent')
       mockListSecrets.mockRejectedValue(new Error('path not found'))
 
-      const result = await adapter.list(token, 'my-app/empty')
+      const result = await adapter.list(token, 'my-app/prod/empty')
 
       expect(result).toEqual([])
     })
@@ -292,7 +409,7 @@ describe('InfisicalAdapter', () => {
       const token = await adapter.authenticate('my-agent')
       mockGetSecret.mockResolvedValue({ secretKey: 'K', secretValue: 'v' })
 
-      const result = await adapter.exists(token, 'my-app/backend/K')
+      const result = await adapter.exists(token, 'my-app/prod/backend/K')
 
       expect(result).toBe(true)
     })
@@ -301,9 +418,79 @@ describe('InfisicalAdapter', () => {
       const token = await adapter.authenticate('my-agent')
       mockGetSecret.mockRejectedValue(new Error('not found'))
 
-      const result = await adapter.exists(token, 'my-app/backend/MISSING')
+      const result = await adapter.exists(token, 'my-app/prod/backend/MISSING')
 
       expect(result).toBe(false)
+    })
+  })
+
+  // -------------------------------------------------------------------------
+  // createProject
+  // -------------------------------------------------------------------------
+
+  describe('createProject', () => {
+    beforeEach(async () => {
+      adapter = new InfisicalAdapter()
+      await adapter.initialize(
+        makeConfig({
+          adminIdentity: { clientId: 'admin-cid', clientSecret: 'admin-csec' },
+        }),
+      )
+    })
+
+    it('rejects agent tokens (only admin tokens allowed)', async () => {
+      mockLogin.mockResolvedValue(undefined)
+      const agentToken = await adapter.authenticate('my-agent')
+
+      await expect(adapter.createProject(agentToken, 'ecommerce', ['dev'])).rejects.toThrow(
+        /Expected admin token/,
+      )
+    })
+
+    it('creates project + 6 domain folders per environment', async () => {
+      mockFetch.mockResolvedValueOnce(jsonResponse({ accessToken: 'admin-token' }))
+      const adminToken = await adapter.authenticateAdmin()
+
+      // All folder-creation calls succeed.
+      mockFetch.mockResolvedValue(jsonResponse({}))
+
+      await adapter.createProject(adminToken, 'ecommerce', ['dev', 'prod'])
+
+      const folderCalls = mockFetch.mock.calls.filter(
+        (call) => typeof call[0] === 'string' && call[0].endsWith('/api/v1/folders'),
+      )
+
+      // 2 envs × (1 project root + 6 domains) = 14 folder creation calls
+      expect(folderCalls).toHaveLength(14)
+
+      // Spot-check the first call for dev env — project root.
+      const firstBody = JSON.parse(folderCalls[0]![1]?.body as string)
+      expect(firstBody).toEqual({
+        workspaceId: 'proj-abc',
+        environment: 'dev',
+        name: 'ecommerce',
+        path: '/',
+      })
+    })
+
+    it('treats 400/409 conflicts as idempotent (folder already exists)', async () => {
+      mockFetch.mockResolvedValueOnce(jsonResponse({ accessToken: 'admin-token' }))
+      const adminToken = await adapter.authenticateAdmin()
+
+      mockFetch.mockResolvedValue(jsonResponse({ error: 'exists' }, { ok: false, status: 400 }))
+
+      await expect(adapter.createProject(adminToken, 'ecommerce', ['dev'])).resolves.toBeUndefined()
+    })
+
+    it('throws on non-conflict folder creation errors', async () => {
+      mockFetch.mockResolvedValueOnce(jsonResponse({ accessToken: 'admin-token' }))
+      const adminToken = await adapter.authenticateAdmin()
+
+      mockFetch.mockResolvedValueOnce(jsonResponse({ error: 'server error' }, { ok: false, status: 500 }))
+
+      await expect(adapter.createProject(adminToken, 'ecommerce', ['dev'])).rejects.toThrow(
+        /Folder creation failed/,
+      )
     })
   })
 
