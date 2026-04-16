@@ -101,7 +101,7 @@ async function main(): Promise<void> {
   switch (command) {
     case 'setup': {
       const { runSetup } = await import('./setup.js')
-      await runSetup()
+      await runSetup(process.argv.slice(3))
       break
     }
     case 'rotate': {
