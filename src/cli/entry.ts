@@ -51,11 +51,14 @@ function resolveAuditLogPath(config: VaultConfig, configDir: string): string | n
 }
 
 async function startMcpServer(): Promise<void> {
-  const agentId = process.env.VAULT_AGENT_ID
-
-  if (!agentId) {
-    console.error('VAULT_AGENT_ID environment variable is required')
-    process.exit(1)
+  // v0.7.0: identity is per-call via the tool's `agent` param. VAULT_DEFAULT_AGENT is
+  // an optional convenience fallback for single-identity sessions. We still honor the
+  // legacy VAULT_AGENT_ID env var for one release so existing .mcp.json files keep
+  // working — with a stderr deprecation note.
+  let defaultAgent: string | null = process.env.VAULT_DEFAULT_AGENT ?? null
+  if (!defaultAgent && process.env.VAULT_AGENT_ID) {
+    console.error('[agent-vault] VAULT_AGENT_ID is deprecated — use VAULT_DEFAULT_AGENT instead (same semantics).')
+    defaultAgent = process.env.VAULT_AGENT_ID
   }
 
   // Resolve config path: VAULT_CONFIG_PATH > ./vault-config.yaml > ~/.config/agent-vault/vault-config.yaml
@@ -85,10 +88,19 @@ async function startMcpServer(): Promise<void> {
     defaultEnvironment,
     environments: config.adapter.environments,
   })
-  await vault.authenticate(agentId)
+  // Pre-warm the default agent's auth if one is set. Lazy auth picks up the rest
+  // (and tolerates this missing — if the agent isn't in config we'll surface the
+  // error on the first tool call rather than failing server startup).
+  if (defaultAgent && config.adapter.agentIdentities[defaultAgent]) {
+    try {
+      await vault.authenticate(defaultAgent)
+    } catch {
+      // Non-fatal — lazy auth will retry on first call.
+    }
+  }
 
   const version = await readVersion()
-  const server = createMcpServer(vault, agentId, version, audit)
+  const server = createMcpServer(vault, defaultAgent, version, audit)
   const transport = new StdioServerTransport()
 
   const shutdown = async () => process.exit(0)

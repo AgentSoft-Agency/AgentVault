@@ -4,7 +4,7 @@ import type { AclConfig, Secret, SecretMetadata, Permission } from '../types.js'
 import type { StateStore } from '../state/state-store.js'
 
 export interface VaultOptions {
-  /** Agent's pinned environment — used by ACL to resolve {env} template. */
+  /** Default environment used to resolve {env} in ACL rules when one isn't present in the namespace. */
   defaultEnvironment?: string
   /** Environments to create when vault_create_project is invoked. */
   environments?: string[]
@@ -31,16 +31,17 @@ function parseNamespace(namespace: string): ParsedNamespace {
 }
 
 /**
- * Core orchestrator. Each method takes the session `agentId` (bound at MCP startup
- * via VAULT_AGENT_ID) and an optional `asAgentId` declaring a different identity
- * for the duration of this one call — intended for in-session multi-agent workflows
- * where a parent dispatches subagents that share the same MCP connection.
+ * Core orchestrator.
  *
- * Ceiling enforcement: when `asAgentId` is passed, BOTH identities must pass the
- * ACL check. So a subagent claiming `as_agent` can only operate within the
- * intersection of its own role and the session's role. This is advisory — nothing
- * cryptographically binds `asAgentId` to the actual caller — but combined with
- * audit logging at the MCP layer it catches mistakes and surfaces drift.
+ * v0.7.0 model — pure per-call identity:
+ *   - Every operation takes one `agent` (the identity for this call)
+ *   - ACL checks use that agent directly
+ *   - Authentication is lazy and cached: first call per agent triggers a
+ *     Universal Auth login, subsequent calls reuse the token
+ *
+ * The MCP layer decides how to source `agent` — typically from the tool's
+ * `agent` parameter, optionally falling back to VAULT_DEFAULT_AGENT. Vault
+ * itself just takes the identity as-is.
  */
 export class Vault {
   private acl: AclEngine
@@ -48,6 +49,7 @@ export class Vault {
   private state: StateStore
   private defaultEnvironment: string | undefined
   private environments: string[]
+  /** Per-agent auth tokens, populated lazily on first use. */
   private tokens: Map<string, AuthToken> = new Map()
 
   constructor(adapter: VaultAdapter, aclConfig: AclConfig, state: StateStore, options: VaultOptions = {}) {
@@ -58,56 +60,61 @@ export class Vault {
     this.environments = options.environments ?? []
   }
 
+  /**
+   * Optional pre-warm for an agent. Callers can skip this and rely on lazy auth
+   * during the first tool call; useful for tests and for dedicated-agent sessions
+   * where you want failure surfaces at startup rather than on the first operation.
+   */
   async authenticate(agentId: string): Promise<void> {
-    const token = await this.adapter.authenticate(agentId)
-    this.tokens.set(agentId, token)
+    await this.getOrAuthToken(agentId)
   }
 
-  async get(agentId: string, namespace: string, key: string, asAgentId?: string): Promise<Secret | null> {
-    this.assertPermission(agentId, namespace, 'read', asAgentId)
+  async get(agent: string, namespace: string, key: string): Promise<Secret | null> {
+    this.assertPermission(agent, namespace, 'read')
     const { workspaceId, env, folderPath } = this.resolve(namespace)
-    return this.adapter.get(this.getToken(agentId), workspaceId, env, folderPath, key)
+    return this.adapter.get(await this.getOrAuthToken(agent), workspaceId, env, folderPath, key)
   }
 
   async set(
-    agentId: string,
+    agent: string,
     namespace: string,
     key: string,
     value: string,
     metadata?: SecretMetadata,
-    asAgentId?: string,
   ): Promise<void> {
-    this.assertPermission(agentId, namespace, 'write', asAgentId)
+    this.assertPermission(agent, namespace, 'write')
     const { workspaceId, env, folderPath } = this.resolve(namespace)
-    await this.adapter.set(this.getToken(agentId), workspaceId, env, folderPath, key, value, metadata)
+    await this.adapter.set(await this.getOrAuthToken(agent), workspaceId, env, folderPath, key, value, metadata)
   }
 
-  async delete(agentId: string, namespace: string, key: string, asAgentId?: string): Promise<void> {
-    this.assertPermission(agentId, namespace, 'delete', asAgentId)
+  async delete(agent: string, namespace: string, key: string): Promise<void> {
+    this.assertPermission(agent, namespace, 'delete')
     const { workspaceId, env, folderPath } = this.resolve(namespace)
-    await this.adapter.delete(this.getToken(agentId), workspaceId, env, folderPath, key)
+    await this.adapter.delete(await this.getOrAuthToken(agent), workspaceId, env, folderPath, key)
   }
 
-  async list(agentId: string, namespace: string, asAgentId?: string): Promise<string[]> {
-    this.assertPermission(agentId, namespace, 'list', asAgentId)
+  async list(agent: string, namespace: string): Promise<string[]> {
+    this.assertPermission(agent, namespace, 'list')
     const { workspaceId, env, folderPath } = this.resolve(namespace)
-    return this.adapter.list(this.getToken(agentId), workspaceId, env, folderPath)
+    return this.adapter.list(await this.getOrAuthToken(agent), workspaceId, env, folderPath)
   }
 
-  async exists(agentId: string, namespace: string, key: string, asAgentId?: string): Promise<boolean> {
+  async exists(agent: string, namespace: string, key: string): Promise<boolean> {
     // exists() is semantically a discovery op — returns a boolean, never the value.
     // Gated by `list` (not `read`) so roles like auditor that can discover keys but
     // not read values work as designed.
-    this.assertPermission(agentId, namespace, 'list', asAgentId)
+    this.assertPermission(agent, namespace, 'list')
     const { workspaceId, env, folderPath } = this.resolve(namespace)
-    return this.adapter.exists(this.getToken(agentId), workspaceId, env, folderPath, key)
+    return this.adapter.exists(await this.getOrAuthToken(agent), workspaceId, env, folderPath, key)
   }
 
   /**
    * Bootstrap a new agent-vault project. Creates a backend workspace, provisions envs,
    * grants agent identities membership, and records the project → workspaceId mapping.
+   * ACL checks the agent's `create` permission on the project-wide wildcard. Uses the
+   * stored admin identity (not the agent's credentials) for the underlying workspace ops.
    */
-  async createProject(agentId: string, projectName: string, asAgentId?: string): Promise<void> {
+  async createProject(agent: string, projectName: string): Promise<void> {
     if (this.environments.length === 0) {
       throw new Error(
         'No environments configured. Set `adapter.environments` in vault-config.yaml to enable project creation.',
@@ -117,7 +124,7 @@ export class Vault {
       throw new Error(`Project "${projectName}" already exists.`)
     }
 
-    this.assertPermission(agentId, `${projectName}/*`, 'create', asAgentId)
+    this.assertPermission(agent, `${projectName}/*`, 'create')
 
     const adminToken = await this.adapter.authenticateAdmin()
     const workspaceId = await this.adapter.createProject(adminToken, projectName, this.environments)
@@ -133,50 +140,35 @@ export class Vault {
   }
 
   /**
-   * Tool-level ACL check. When a claimed identity is passed, the tool must be
-   * permitted for BOTH session and claimed agents (narrowest wins).
+   * Tool-level ACL check. Used by the MCP server at registration time (when a
+   * default agent is configured) and at runtime (every call) regardless.
    */
-  isToolAllowed(agentId: string, toolName: string, asAgentId?: string): boolean {
-    if (!this.acl.isToolAllowed(agentId, toolName)) return false
-    if (asAgentId && asAgentId !== agentId) {
-      if (!this.acl.isToolAllowed(asAgentId, toolName)) return false
-    }
-    return true
+  isToolAllowed(agent: string, toolName: string): boolean {
+    return this.acl.isToolAllowed(agent, toolName)
+  }
+
+  /** Test/introspection helper. */
+  getAcl(): AclEngine {
+    return this.acl
   }
 
   // -------------------------------------------------------------------------
   // Internals
   // -------------------------------------------------------------------------
 
-  private assertPermission(
-    agentId: string,
-    namespace: string,
-    permission: Permission,
-    asAgentId?: string,
-  ): void {
-    // Ceiling: the session agent must always be authorized. Guarantees the claimed
-    // identity can never widen access beyond what the session could do.
-    if (!this.acl.check(agentId, namespace, permission, this.defaultEnvironment)) {
+  private assertPermission(agent: string, namespace: string, permission: Permission): void {
+    if (!this.acl.check(agent, namespace, permission, this.defaultEnvironment)) {
       throw new Error(
-        `Access denied: session agent "${agentId}" cannot ${permission} namespace "${namespace}"`,
+        `Access denied: agent "${agent}" cannot ${permission} namespace "${namespace}"`,
       )
-    }
-    // Narrowing: if a different identity is claimed, that identity's own ACL must
-    // also permit the operation. Enforces that as_agent can only scope DOWN from
-    // the session identity, never up.
-    if (asAgentId && asAgentId !== agentId) {
-      if (!this.acl.check(asAgentId, namespace, permission, this.defaultEnvironment)) {
-        throw new Error(
-          `Access denied: claimed identity "${asAgentId}" cannot ${permission} namespace "${namespace}"`,
-        )
-      }
     }
   }
 
-  private getToken(agentId: string): AuthToken {
-    const token = this.tokens.get(agentId)
+  private async getOrAuthToken(agent: string): Promise<AuthToken> {
+    let token = this.tokens.get(agent)
     if (!token) {
-      throw new Error(`Agent "${agentId}" is not authenticated. Call authenticate() first.`)
+      token = await this.adapter.authenticate(agent)
+      this.tokens.set(agent, token)
     }
     return token
   }

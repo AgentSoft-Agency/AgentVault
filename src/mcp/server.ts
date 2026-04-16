@@ -4,39 +4,57 @@ import type { Vault } from '../core/vault.js'
 import type { AuditLogger } from '../audit/audit-logger.js'
 import { handleGet, handleSet, handleDelete, handleList, handleExists, handleCreateProject } from './tools.js'
 
-const asAgentSchema = z
-  .string()
-  .optional()
-  .describe(
-    'Optional. Declare a different agent identity for this call — useful when a parent session ' +
-      'is dispatching subagents that share the same MCP connection. Advisory only: the claim is ' +
-      'logged, and the permission check uses the intersection of session and claimed identities ' +
-      '(ceiling), so as_agent can only scope DOWN from your session identity, never up.',
-  )
-
+/**
+ * v0.7.0 model: identity is provided by the `agent` parameter on every call,
+ * with an optional session-level fallback from `VAULT_DEFAULT_AGENT`.
+ *
+ *   - If `defaultAgent` is set: we can filter `tools/list` to only the tools
+ *     that identity can use (matching v0.6.0 UX for dedicated-agent sessions).
+ *     `agent` param stays optional on calls.
+ *   - If `defaultAgent` is null: we register all tools (can't pre-filter without
+ *     knowing who's calling). `agent` param is effectively required — handlers
+ *     reject calls that don't provide it.
+ */
 export function createMcpServer(
   vault: Vault,
-  agentId: string,
+  defaultAgent: string | null,
   version: string,
   audit: AuditLogger,
 ): McpServer {
+  const agentSchema = defaultAgent
+    ? z
+        .string()
+        .optional()
+        .describe(
+          `Optional. The agent identity this call runs as. Overrides the server default ("${defaultAgent}"). ` +
+            'Each agent has their own ACL for namespace access and tool availability.',
+        )
+    : z
+        .string()
+        .describe(
+          'Required. The agent identity this call runs as. Determines ACL access. ' +
+            'No server default is configured — every call must declare an identity.',
+        )
+
   const server = new McpServer(
     { name: 'agent-vault', version },
     {
       instructions: [
-        'Secure vault for managing secrets (API keys, tokens, credentials).',
-        'Namespace format: {project}/{env}/{domain}/{key} — e.g. "ecommerce/dev/backend/STRIPE_KEY".',
-        'Use vault_get/vault_set/vault_list for secret CRUD. Use vault_create_project to bootstrap a new project.',
-        'Access is scoped by your agent identity, domain, and env.',
-        'If dispatching subagents, pass `as_agent: <subagent-name>` so audit logs and ACL checks ' +
-          'reflect their identity rather than yours.',
+        'Secure vault for managing secrets. Namespace format: {project}/{env}/{domain}/{key}.',
+        defaultAgent
+          ? `Default agent identity: "${defaultAgent}". Override per call with \`agent: "<name>"\` when dispatching.`
+          : 'Every call must pass `agent: "<name>"` — no session default is set.',
+        'Agent ACL controls both namespace access and which tools you can invoke.',
       ].join(' '),
     },
   )
 
-  // Tool-level ACL — skip registration for tools the agent cannot use at session level.
-  // (Runtime as_agent claims may narrow further, but never widen beyond what's registered.)
-  const allow = (tool: string): boolean => vault.isToolAllowed(agentId, tool)
+  // When we know the default, we can pre-filter the registered tool set so the
+  // MCP client's tools/list reflects what's actually callable. Without a default
+  // we have no identity at registration time — all tools are registered and the
+  // runtime check in handlers does the enforcement.
+  const allow = (tool: string): boolean =>
+    defaultAgent === null ? true : vault.isToolAllowed(defaultAgent, tool)
 
   if (allow('vault_get')) {
     server.registerTool(
@@ -46,10 +64,10 @@ export function createMcpServer(
         inputSchema: {
           namespace: z.string().describe('Namespace path {project}/{env}/{domain}, e.g. "ecommerce/dev/backend"'),
           key: z.string().describe('Secret key name'),
-          as_agent: asAgentSchema,
+          agent: agentSchema,
         },
       },
-      async (params) => handleGet(vault, audit, agentId, params),
+      async (params) => handleGet(vault, audit, defaultAgent, params),
     )
   }
 
@@ -64,19 +82,19 @@ export function createMcpServer(
           value: z.string().describe('Secret value'),
           description: z.string().optional().describe('Human-readable description of this secret'),
           tags: z.array(z.string()).optional().describe('Tags for categorization'),
-          as_agent: asAgentSchema,
+          agent: agentSchema,
         },
       },
       async (params) => {
         const metadata = (params.description || params.tags)
-          ? { description: params.description, tags: params.tags, createdBy: params.as_agent ?? agentId }
-          : { createdBy: params.as_agent ?? agentId }
-        return handleSet(vault, audit, agentId, {
+          ? { description: params.description, tags: params.tags, createdBy: params.agent ?? defaultAgent ?? '(unknown)' }
+          : { createdBy: params.agent ?? defaultAgent ?? '(unknown)' }
+        return handleSet(vault, audit, defaultAgent, {
           namespace: params.namespace,
           key: params.key,
           value: params.value,
           metadata,
-          as_agent: params.as_agent,
+          agent: params.agent,
         })
       },
     )
@@ -90,10 +108,10 @@ export function createMcpServer(
         inputSchema: {
           namespace: z.string().describe('Namespace path'),
           key: z.string().describe('Secret key name'),
-          as_agent: asAgentSchema,
+          agent: agentSchema,
         },
       },
-      async (params) => handleDelete(vault, audit, agentId, params),
+      async (params) => handleDelete(vault, audit, defaultAgent, params),
     )
   }
 
@@ -104,10 +122,10 @@ export function createMcpServer(
         description: 'List secret keys in a namespace (values are not returned)',
         inputSchema: {
           namespace: z.string().describe('Namespace path to list'),
-          as_agent: asAgentSchema,
+          agent: agentSchema,
         },
       },
-      async (params) => handleList(vault, audit, agentId, params),
+      async (params) => handleList(vault, audit, defaultAgent, params),
     )
   }
 
@@ -119,10 +137,10 @@ export function createMcpServer(
         inputSchema: {
           namespace: z.string().describe('Namespace path'),
           key: z.string().describe('Secret key name'),
-          as_agent: asAgentSchema,
+          agent: agentSchema,
         },
       },
-      async (params) => handleExists(vault, audit, agentId, params),
+      async (params) => handleExists(vault, audit, defaultAgent, params),
     )
   }
 
@@ -132,15 +150,14 @@ export function createMcpServer(
       {
         description:
           'Bootstrap a new agent-vault project — creates a new Infisical workspace with ' +
-          'all configured environments (dev/qa/prod), grants all agent identities membership, ' +
-          'and creates the standard domain folder tree per env. ' +
-          'Requires "create" permission (typically granted only to devops agents).',
+          'all configured environments, grants all agent identities membership, and creates ' +
+          'the standard domain folder tree per env. Requires the "create" permission.',
         inputSchema: {
           name: z.string().describe('Project name (used as top-level folder, e.g. "ecommerce")'),
-          as_agent: asAgentSchema,
+          agent: agentSchema,
         },
       },
-      async (params) => handleCreateProject(vault, audit, agentId, params),
+      async (params) => handleCreateProject(vault, audit, defaultAgent, params),
     )
   }
 

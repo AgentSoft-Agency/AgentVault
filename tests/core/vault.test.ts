@@ -238,84 +238,57 @@ describe('Vault', () => {
   })
 
   // -------------------------------------------------------------------------
-  // v0.5.0 — as_agent ceiling enforcement
+  // v0.7.0 — lazy authentication
   // -------------------------------------------------------------------------
 
-  describe('as_agent ceiling', () => {
-    // ACL gives devops-engineer the broadest access; backend has narrower access;
-    // auditor has list-only on shared. We'll use those to exercise ceiling semantics.
-    const ceilingAcl: AclConfig = {
-      domains: {
-        backend: ['mid-backend-developer'],
-        devops: ['devops-engineer'],
-        shared: ['auditor'],
-      },
-      access: [
-        { namespace: '{project}/{env}/shared', permissions: ['read', 'list'] },
-        { namespace: '{project}/{env}/{domain}', permissions: ['read', 'write', 'delete', 'list'] },
-      ],
-      overrides: [
-        {
-          agent: 'devops-engineer',
-          namespace: '{project}/*',
-          permissions: ['read', 'write', 'delete', 'list', 'create'],
-        },
-      ],
-    }
-
-    let ceilingVault: Vault
-    let ceilingAdapter: VaultAdapter
-
-    beforeEach(async () => {
-      ceilingAdapter = createMockAdapter()
-      ceilingVault = new Vault(ceilingAdapter, ceilingAcl, createStateStore(), {
+  describe('lazy per-agent auth', () => {
+    it('authenticates an agent on first CRUD call and caches for subsequent ones', async () => {
+      const freshAdapter = createMockAdapter()
+      const freshState = createStateStore()
+      const freshVault = new Vault(freshAdapter, aclConfig, freshState, {
         defaultEnvironment: 'dev',
         environments: ['dev', 'qa', 'prod'],
       })
-      await ceilingVault.authenticate('devops-engineer')
-      await ceilingVault.authenticate('mid-backend-developer')
+      // No explicit authenticate() call — lazy auth should kick in.
+      await freshVault.get('mid-backend-developer', 'my-app/dev/backend', 'K')
+      expect(freshAdapter.authenticate).toHaveBeenCalledTimes(1)
+      expect(freshAdapter.authenticate).toHaveBeenCalledWith('mid-backend-developer')
+
+      // Second call for the same agent reuses the cached token.
+      await freshVault.get('mid-backend-developer', 'my-app/dev/backend', 'K2')
+      expect(freshAdapter.authenticate).toHaveBeenCalledTimes(1)
     })
 
-    it('allows session devops + claimed backend on backend namespace', async () => {
-      await expect(
-        ceilingVault.get('devops-engineer', 'my-app/dev/backend', 'KEY', 'mid-backend-developer'),
-      ).resolves.toBeTruthy()
+    it('authenticates a second distinct agent separately', async () => {
+      const freshAdapter = createMockAdapter()
+      const freshVault = new Vault(freshAdapter, aclConfig, createStateStore(), {
+        defaultEnvironment: 'dev',
+        environments: ['dev', 'qa', 'prod'],
+      })
+      await freshVault.list('mid-backend-developer', 'my-app/dev/backend')
+      await freshVault.list('devops-engineer', 'my-app/dev/backend')
+      expect(freshAdapter.authenticate).toHaveBeenCalledTimes(2)
+    })
+  })
+
+  // -------------------------------------------------------------------------
+  // v0.7.0 — isToolAllowed delegates directly to ACL engine (no ceiling param)
+  // -------------------------------------------------------------------------
+
+  describe('isToolAllowed', () => {
+    it('returns true when ACL has no tool restrictions for the agent', () => {
+      expect(vault.isToolAllowed('mid-backend-developer', 'vault_set')).toBe(true)
     })
 
-    it('denies when claimed identity cannot access the namespace', async () => {
-      // session devops CAN read mobile (cross-domain override), but claimed backend cannot.
-      await expect(
-        ceilingVault.get('devops-engineer', 'my-app/dev/mobile', 'KEY', 'mid-backend-developer'),
-      ).rejects.toThrow(/claimed identity "mid-backend-developer"/)
-    })
-
-    it('denies when session identity cannot access the namespace (ceiling enforced)', async () => {
-      // session backend CANNOT access devops — ceiling check rejects even if claimed could.
-      await expect(
-        ceilingVault.get('mid-backend-developer', 'my-app/dev/devops', 'KEY', 'devops-engineer'),
-      ).rejects.toThrow(/session agent "mid-backend-developer"/)
-    })
-
-    it('when session and claimed are the same agent, checks only once (no re-check)', async () => {
-      await expect(
-        ceilingVault.get('mid-backend-developer', 'my-app/dev/backend', 'KEY', 'mid-backend-developer'),
-      ).resolves.toBeTruthy()
-    })
-
-    it('isToolAllowed: claimed auditor is denied vault_set even if session allows', () => {
-      const aclWithTools = new Vault(
+    it('returns false when ACL restricts the tool for that agent', () => {
+      const vaultWithTools = new Vault(
         createMockAdapter(),
-        {
-          ...ceilingAcl,
-          tools: { auditor: ['vault_list', 'vault_exists'] },
-        },
+        { ...aclConfig, tools: { auditor: ['vault_list', 'vault_exists'] } },
         createStateStore(),
         { defaultEnvironment: 'dev', environments: ['dev', 'qa', 'prod'] },
       )
-      // devops-engineer has no tool restrictions; auditor is tool-gated.
-      expect(aclWithTools.isToolAllowed('devops-engineer', 'vault_set')).toBe(true)
-      expect(aclWithTools.isToolAllowed('devops-engineer', 'vault_set', 'auditor')).toBe(false)
-      expect(aclWithTools.isToolAllowed('devops-engineer', 'vault_list', 'auditor')).toBe(true)
+      expect(vaultWithTools.isToolAllowed('auditor', 'vault_set')).toBe(false)
+      expect(vaultWithTools.isToolAllowed('auditor', 'vault_list')).toBe(true)
     })
   })
 })

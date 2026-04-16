@@ -103,8 +103,13 @@ export interface VaultConfig {
  */
 export interface AuditEvent {
   ts: string // ISO-8601
-  sessionAgent: string
-  claimedAgent: string
+  /** The identity the call was executed as — authoritative for ACL + Infisical auth. */
+  agent: string
+  /**
+   * Optional: the MCP server's `VAULT_DEFAULT_AGENT` at the time of the call, for context.
+   * Null when the server was launched without a default (pure per-call identity mode).
+   */
+  defaultAgent?: string | null
   tool: string
   namespace?: string
   key?: string

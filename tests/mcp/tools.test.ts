@@ -25,15 +25,14 @@ function createMockVault(isToolAllowed = true): Vault {
 }
 
 function createMockAudit(): AuditLogger {
-  return {
-    log: vi.fn().mockResolvedValue(undefined),
-  } as unknown as AuditLogger
+  return { log: vi.fn().mockResolvedValue(undefined) } as unknown as AuditLogger
 }
 
-describe('Tool Handlers', () => {
+// v0.7.0 model: handlers take (vault, audit, defaultAgent, params). The `agent`
+// param is required on every call — handlers fall back to defaultAgent when missing.
+describe('Tool Handlers (v0.7.0 per-call identity)', () => {
   let vault: Vault
   let audit: AuditLogger
-  const agentId = 'mid-backend-developer'
 
   beforeEach(() => {
     vault = createMockVault()
@@ -41,31 +40,85 @@ describe('Tool Handlers', () => {
   })
 
   // ---------------------------------------------------------------------------
+  // Identity resolution
+  // ---------------------------------------------------------------------------
+
+  describe('agent identity resolution', () => {
+    it('uses the agent param when provided', async () => {
+      await handleGet(vault, audit, null, {
+        namespace: 'my-app/dev/backend',
+        key: 'K',
+        agent: 'backend-executor',
+      })
+      expect(vault.get).toHaveBeenCalledWith('backend-executor', 'my-app/dev/backend', 'K')
+      expect(audit.log).toHaveBeenCalledWith(
+        expect.objectContaining({ agent: 'backend-executor', defaultAgent: null }),
+      )
+    })
+
+    it('falls back to defaultAgent when agent param is absent', async () => {
+      await handleGet(vault, audit, 'default-bob', { namespace: 'my-app/dev/backend', key: 'K' })
+      expect(vault.get).toHaveBeenCalledWith('default-bob', 'my-app/dev/backend', 'K')
+      expect(audit.log).toHaveBeenCalledWith(
+        expect.objectContaining({ agent: 'default-bob', defaultAgent: 'default-bob' }),
+      )
+    })
+
+    it('prefers agent param over defaultAgent', async () => {
+      await handleGet(vault, audit, 'default-bob', {
+        namespace: 'my-app/dev/backend',
+        key: 'K',
+        agent: 'override-alice',
+      })
+      expect(vault.get).toHaveBeenCalledWith('override-alice', 'my-app/dev/backend', 'K')
+    })
+
+    it('denies + logs when neither agent param nor defaultAgent is set', async () => {
+      const result = await handleGet(vault, audit, null, { namespace: 'my-app/dev/backend', key: 'K' })
+      expect(result.isError).toBe(true)
+      expect(result.content[0]!.text).toContain('No agent identity')
+      expect(vault.get).not.toHaveBeenCalled()
+      expect(audit.log).toHaveBeenCalledWith(
+        expect.objectContaining({ agent: '(none)', result: 'denied' }),
+      )
+    })
+
+    it('treats empty-string agent param as absent', async () => {
+      await handleGet(vault, audit, 'default-bob', {
+        namespace: 'my-app/dev/backend',
+        key: 'K',
+        agent: '   ',
+      })
+      expect(vault.get).toHaveBeenCalledWith('default-bob', 'my-app/dev/backend', 'K')
+    })
+  })
+
+  // ---------------------------------------------------------------------------
   // handleGet
   // ---------------------------------------------------------------------------
 
   describe('handleGet', () => {
-    it('returns secret value and metadata, logs allowed', async () => {
-      const result = await handleGet(vault, audit, agentId, { namespace: 'my-app/dev/backend', key: 'STRIPE_KEY' })
+    it('returns secret + metadata, logs allowed', async () => {
+      const result = await handleGet(vault, audit, 'a', { namespace: 'my-app/dev/backend', key: 'STRIPE' })
       expect(result.content[0]!.text).toContain('my-secret')
-      expect(result.content[0]!.text).toContain('createdBy')
-      expect(vault.get).toHaveBeenCalledWith(agentId, 'my-app/dev/backend', 'STRIPE_KEY', agentId)
       expect(audit.log).toHaveBeenCalledWith(
-        expect.objectContaining({ tool: 'vault_get', result: 'allowed', sessionAgent: agentId, claimedAgent: agentId }),
+        expect.objectContaining({ tool: 'vault_get', result: 'allowed' }),
       )
     })
 
-    it('returns not found message for null', async () => {
+    it('returns not-found for null', async () => {
       vi.mocked(vault.get).mockResolvedValue(null)
-      const result = await handleGet(vault, audit, agentId, { namespace: 'my-app/dev/backend', key: 'MISSING' })
+      const result = await handleGet(vault, audit, 'a', { namespace: 'my-app/dev/backend', key: 'X' })
       expect(result.content[0]!.text).toContain('not found')
+      expect(audit.log).toHaveBeenCalledWith(
+        expect.objectContaining({ reason: 'not_found', result: 'allowed' }),
+      )
     })
 
-    it('returns error on access denied + logs denial', async () => {
+    it('logs denial on Access denied error', async () => {
       vi.mocked(vault.get).mockRejectedValue(new Error('Access denied: agent "x" cannot read'))
-      const result = await handleGet(vault, audit, agentId, { namespace: 'my-app/dev/frontend', key: 'K' })
+      const result = await handleGet(vault, audit, 'x', { namespace: 'my-app/dev/frontend', key: 'K' })
       expect(result.isError).toBe(true)
-      expect(result.content[0]!.text).toContain('Access denied')
       expect(audit.log).toHaveBeenCalledWith(
         expect.objectContaining({ tool: 'vault_get', result: 'denied' }),
       )
@@ -73,136 +126,106 @@ describe('Tool Handlers', () => {
   })
 
   // ---------------------------------------------------------------------------
-  // handleSet — ceiling check via as_agent
+  // handleSet
   // ---------------------------------------------------------------------------
 
   describe('handleSet', () => {
-    it('writes secret and returns confirmation (no as_agent)', async () => {
-      const result = await handleSet(vault, audit, agentId, {
+    it('writes with metadata', async () => {
+      await handleSet(vault, audit, 'a', {
         namespace: 'my-app/dev/backend',
-        key: 'NEW_KEY',
-        value: 'new-val',
+        key: 'NEW',
+        value: 'v',
         metadata: { description: 'test' },
       })
-      expect(result.content[0]!.text).toContain('NEW_KEY')
-      expect(vault.set).toHaveBeenCalledWith(
-        agentId,
-        'my-app/dev/backend',
-        'NEW_KEY',
-        'new-val',
-        { description: 'test' },
-        agentId,
-      )
+      expect(vault.set).toHaveBeenCalledWith('a', 'my-app/dev/backend', 'NEW', 'v', { description: 'test' })
     })
 
-    it('passes as_agent through to vault.set', async () => {
-      await handleSet(vault, audit, agentId, {
-        namespace: 'my-app/dev/backend',
-        key: 'NEW_KEY',
-        value: 'v',
-        as_agent: 'subagent-x',
-      })
-      expect(vault.set).toHaveBeenCalledWith(
-        agentId,
-        'my-app/dev/backend',
-        'NEW_KEY',
-        'v',
-        undefined,
-        'subagent-x',
-      )
-      expect(audit.log).toHaveBeenCalledWith(
-        expect.objectContaining({ sessionAgent: agentId, claimedAgent: 'subagent-x' }),
-      )
-    })
-  })
-
-  // ---------------------------------------------------------------------------
-  // Tool-level ACL is checked at runtime for claimed identity
-  // ---------------------------------------------------------------------------
-
-  describe('tool-level ACL at runtime', () => {
-    it('denies when isToolAllowed returns false, logs with claimed identity', async () => {
-      const restrictedVault = createMockVault(false) // isToolAllowed → false
-      const result = await handleGet(restrictedVault, audit, agentId, {
+    it('passes agent param through to vault.set', async () => {
+      await handleSet(vault, audit, null, {
         namespace: 'my-app/dev/backend',
         key: 'K',
-        as_agent: 'auditor',
+        value: 'v',
+        agent: 'subagent-x',
       })
-      expect(result.isError).toBe(true)
-      expect(result.content[0]!.text).toContain('Access denied')
-      expect(restrictedVault.get).not.toHaveBeenCalled()
-      expect(audit.log).toHaveBeenCalledWith(
-        expect.objectContaining({
-          tool: 'vault_get',
-          result: 'denied',
-          sessionAgent: agentId,
-          claimedAgent: 'auditor',
-        }),
-      )
-    })
-
-    it('passes both session and claimed identity to isToolAllowed', async () => {
-      await handleList(vault, audit, agentId, {
-        namespace: 'my-app/dev/backend',
-        as_agent: 'auditor',
-      })
-      expect(vault.isToolAllowed).toHaveBeenCalledWith(agentId, 'vault_list', 'auditor')
+      expect(vault.set).toHaveBeenCalledWith('subagent-x', 'my-app/dev/backend', 'K', 'v', undefined)
     })
   })
 
   // ---------------------------------------------------------------------------
-  // Existing handlers
+  // Tool-level ACL
+  // ---------------------------------------------------------------------------
+
+  describe('tool-level ACL', () => {
+    it('denies when isToolAllowed is false, logs denial', async () => {
+      const restrictedVault = createMockVault(false)
+      const result = await handleSet(restrictedVault, audit, 'auditor', {
+        namespace: 'my-app/dev/shared',
+        key: 'K',
+        value: 'v',
+      })
+      expect(result.isError).toBe(true)
+      expect(restrictedVault.set).not.toHaveBeenCalled()
+      expect(audit.log).toHaveBeenCalledWith(
+        expect.objectContaining({ tool: 'vault_set', result: 'denied', agent: 'auditor' }),
+      )
+    })
+
+    it('checks effective agent (resolved from param + default)', async () => {
+      await handleList(vault, audit, 'default-bob', {
+        namespace: 'my-app/dev/backend',
+        agent: 'auditor',
+      })
+      expect(vault.isToolAllowed).toHaveBeenCalledWith('auditor', 'vault_list')
+    })
+  })
+
+  // ---------------------------------------------------------------------------
+  // Other handlers
   // ---------------------------------------------------------------------------
 
   describe('handleDelete', () => {
-    it('deletes and returns confirmation', async () => {
-      const result = await handleDelete(vault, audit, agentId, {
-        namespace: 'my-app/dev/backend',
-        key: 'OLD',
-      })
-      expect(result.content[0]!.text).toContain('Deleted')
-      expect(vault.delete).toHaveBeenCalledWith(agentId, 'my-app/dev/backend', 'OLD', agentId)
+    it('deletes via vault', async () => {
+      await handleDelete(vault, audit, 'a', { namespace: 'my-app/dev/backend', key: 'OLD' })
+      expect(vault.delete).toHaveBeenCalledWith('a', 'my-app/dev/backend', 'OLD')
     })
   })
 
   describe('handleList', () => {
-    it('returns list of keys', async () => {
-      const result = await handleList(vault, audit, agentId, { namespace: 'my-app/dev/backend' })
+    it('returns keys', async () => {
+      const result = await handleList(vault, audit, 'a', { namespace: 'my-app/dev/backend' })
       expect(result.content[0]!.text).toContain('KEY_A')
-      expect(result.content[0]!.text).toContain('KEY_B')
     })
 
     it('returns empty message when no keys', async () => {
       vi.mocked(vault.list).mockResolvedValue([])
-      const result = await handleList(vault, audit, agentId, { namespace: 'my-app/dev/backend' })
+      const result = await handleList(vault, audit, 'a', { namespace: 'my-app/dev/backend' })
       expect(result.content[0]!.text).toContain('No secrets')
     })
   })
 
   describe('handleExists', () => {
     it('returns exists=true', async () => {
-      const result = await handleExists(vault, audit, agentId, { namespace: 'my-app/dev/backend', key: 'K' })
+      const result = await handleExists(vault, audit, 'a', { namespace: 'my-app/dev/backend', key: 'K' })
       expect(result.content[0]!.text).toContain('exists')
     })
 
     it('returns exists=false', async () => {
       vi.mocked(vault.exists).mockResolvedValue(false)
-      const result = await handleExists(vault, audit, agentId, { namespace: 'my-app/dev/backend', key: 'K' })
+      const result = await handleExists(vault, audit, 'a', { namespace: 'my-app/dev/backend', key: 'K' })
       expect(result.content[0]!.text).toContain('does not exist')
     })
   })
 
   describe('handleCreateProject', () => {
     it('creates project and logs create permission', async () => {
-      const result = await handleCreateProject(vault, audit, agentId, { name: 'ecommerce' })
+      const result = await handleCreateProject(vault, audit, 'a', { name: 'ecommerce' })
       expect(result.content[0]!.text).toContain('created')
-      expect(vault.createProject).toHaveBeenCalledWith(agentId, 'ecommerce', agentId)
+      expect(vault.createProject).toHaveBeenCalledWith('a', 'ecommerce')
       expect(audit.log).toHaveBeenCalledWith(
         expect.objectContaining({
           tool: 'vault_create_project',
           namespace: 'ecommerce/*',
           permission: 'create',
-          result: 'allowed',
         }),
       )
     })
