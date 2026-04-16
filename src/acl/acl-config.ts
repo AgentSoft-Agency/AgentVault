@@ -45,5 +45,21 @@ export function parseAclConfig(yamlContent: string): AclConfig {
     return { agent: o.agent, namespace: o.namespace, permissions: o.permissions as Permission[] }
   })
 
-  return { domains, access, overrides }
+  let tools: Record<string, string[]> | undefined
+  if (raw.tools !== undefined) {
+    if (typeof raw.tools !== 'object' || Array.isArray(raw.tools)) {
+      throw new Error('"tools" must be a map of agent name → array of tool names')
+    }
+    tools = {}
+    for (const [agent, allowed] of Object.entries(raw.tools)) {
+      if (!Array.isArray(allowed) || !allowed.every((t) => typeof t === 'string')) {
+        throw new Error(`tools["${agent}"] must be an array of tool-name strings`)
+      }
+      tools[agent] = allowed as string[]
+    }
+  }
+
+  return tools !== undefined
+    ? { domains, access, overrides, tools }
+    : { domains, access, overrides }
 }

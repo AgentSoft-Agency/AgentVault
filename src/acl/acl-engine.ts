@@ -18,6 +18,25 @@ export class AclEngine {
     return this.agentToDomain.get(agentId) ?? null
   }
 
+  /**
+   * Tool-level ACL check.
+   *
+   * Returns `null` if the agent has no tool restriction — caller should allow every tool
+   * (backward-compatible default). Returns the configured allow-list otherwise.
+   *
+   * Intended to be consumed once at MCP server startup to filter `registerTool` calls.
+   */
+  getAllowedTools(agentId: string): string[] | null {
+    if (!this.config.tools) return null
+    const list = this.config.tools[agentId]
+    return list !== undefined ? [...list] : null
+  }
+
+  isToolAllowed(agentId: string, toolName: string): boolean {
+    const allowed = this.getAllowedTools(agentId)
+    return allowed === null || allowed.includes(toolName)
+  }
+
   check(agentId: string, namespace: string, permission: Permission, agentEnv?: string): boolean {
     const domain = this.getDomain(agentId)
     if (!domain) return false

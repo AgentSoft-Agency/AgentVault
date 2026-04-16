@@ -105,4 +105,51 @@ describe('AclEngine', () => {
       expect(acl.getDomain('unknown-agent')).toBeNull()
     })
   })
+
+  describe('tool-level ACL (getAllowedTools / isToolAllowed)', () => {
+    it('returns null when no tools section is configured (backward-compat)', () => {
+      const noToolsAcl = new AclEngine(config) // base config has no `tools` field
+      expect(noToolsAcl.getAllowedTools('mid-backend-developer')).toBeNull()
+      expect(noToolsAcl.isToolAllowed('mid-backend-developer', 'vault_set')).toBe(true)
+      expect(noToolsAcl.isToolAllowed('mid-backend-developer', 'vault_anything')).toBe(true)
+    })
+
+    it('returns configured list and restricts to it when agent is listed', () => {
+      const restrictedAcl = new AclEngine({
+        ...config,
+        tools: {
+          auditor: ['vault_list', 'vault_exists'],
+        },
+      })
+      expect(restrictedAcl.getAllowedTools('auditor')).toEqual(['vault_list', 'vault_exists'])
+      expect(restrictedAcl.isToolAllowed('auditor', 'vault_list')).toBe(true)
+      expect(restrictedAcl.isToolAllowed('auditor', 'vault_exists')).toBe(true)
+      expect(restrictedAcl.isToolAllowed('auditor', 'vault_get')).toBe(false)
+      expect(restrictedAcl.isToolAllowed('auditor', 'vault_set')).toBe(false)
+    })
+
+    it('leaves unlisted agents unrestricted even when tools is configured', () => {
+      const partialAcl = new AclEngine({
+        ...config,
+        tools: {
+          auditor: ['vault_list'],
+        },
+      })
+      // "devops-engineer" is not in the tools map → null → all tools allowed.
+      expect(partialAcl.getAllowedTools('devops-engineer')).toBeNull()
+      expect(partialAcl.isToolAllowed('devops-engineer', 'vault_create_project')).toBe(true)
+      expect(partialAcl.isToolAllowed('devops-engineer', 'vault_set')).toBe(true)
+    })
+
+    it('returns an independent copy of the allow-list (callers cannot mutate config)', () => {
+      const acl = new AclEngine({
+        ...config,
+        tools: { auditor: ['vault_list'] },
+      })
+      const list = acl.getAllowedTools('auditor')!
+      list.push('vault_set')
+      // Re-read should still be the original
+      expect(acl.getAllowedTools('auditor')).toEqual(['vault_list'])
+    })
+  })
 })

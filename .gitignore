@@ -2,3 +2,7 @@ node_modules/
 dist/
 *.tgz
 vault-config.yaml
+vault-state.json
+# Local test helpers — not production code.
+scripts-provision.mjs
+scripts-cleanup.mjs

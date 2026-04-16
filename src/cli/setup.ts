@@ -98,7 +98,11 @@ async function createUniversalAuth(
 }
 
 interface ClientSecretResult {
-  clientSecret: { clientSecretValue: string }
+  // Infisical returns the secret value as a plain string at `clientSecret`,
+  // alongside a `clientSecretData` metadata object. Older docs suggested a
+  // nested `clientSecret.clientSecretValue` shape — that's incorrect for the
+  // self-hosted API as of v0.60+.
+  clientSecret: string
 }
 
 async function createClientSecret(
@@ -113,7 +117,7 @@ async function createClientSecret(
     path: `/api/v1/auth/universal-auth/identities/${identityId}/client-secrets`,
     body: {},
   })
-  return result.clientSecret.clientSecretValue
+  return result.clientSecret
 }
 
 async function checkConnectivity(baseUrl: string, token: string): Promise<void> {

@@ -127,6 +127,11 @@ export class Vault {
     return this.adapter.healthCheck()
   }
 
+  /** Whether an MCP tool should be registered for this agent (tool-level ACL check). */
+  isToolAllowed(agentId: string, toolName: string): boolean {
+    return this.acl.isToolAllowed(agentId, toolName)
+  }
+
   // -------------------------------------------------------------------------
   // Internals
   // -------------------------------------------------------------------------

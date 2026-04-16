@@ -86,4 +86,58 @@ access:
 `
     expect(() => parseAclConfig(yaml)).toThrow()
   })
+
+  describe('tools section', () => {
+    it('parses a valid tools map', () => {
+      const yaml = `
+domains:
+  shared:
+    - auditor
+access:
+  - namespace: "{project}/shared"
+    permissions: [read, list]
+tools:
+  auditor:
+    - vault_list
+    - vault_exists
+`
+      const config = parseAclConfig(yaml)
+      expect(config.tools).toEqual({ auditor: ['vault_list', 'vault_exists'] })
+    })
+
+    it('leaves tools undefined when omitted', () => {
+      const config = parseAclConfig(VALID_YAML)
+      expect(config.tools).toBeUndefined()
+    })
+
+    it('throws when tools is not an object', () => {
+      const yaml = `
+domains:
+  shared:
+    - auditor
+access:
+  - namespace: "{project}/shared"
+    permissions: [read]
+tools:
+  - vault_list
+`
+      expect(() => parseAclConfig(yaml)).toThrow(/tools/)
+    })
+
+    it('throws when an agent tool list contains non-strings', () => {
+      const yaml = `
+domains:
+  shared:
+    - auditor
+access:
+  - namespace: "{project}/shared"
+    permissions: [read]
+tools:
+  auditor:
+    - vault_list
+    - 42
+`
+      expect(() => parseAclConfig(yaml)).toThrow(/auditor/)
+    })
+  })
 })

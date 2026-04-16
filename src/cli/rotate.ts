@@ -78,7 +78,7 @@ async function listClientSecrets(
 }
 
 interface NewClientSecretResult {
-  clientSecret: { clientSecretValue: string }
+  clientSecret: string
 }
 
 async function createClientSecret(
@@ -93,7 +93,7 @@ async function createClientSecret(
     path: `/api/v1/auth/universal-auth/identities/${identityId}/client-secrets`,
     body: {},
   })
-  return result.clientSecret.clientSecretValue
+  return result.clientSecret
 }
 
 async function revokeClientSecret(

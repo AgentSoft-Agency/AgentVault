@@ -59,3 +59,28 @@ overrides:
   - agent: devops-engineer
     namespace: "{project}/*"
     permissions: [read, write, delete, list, create]
+
+# Tool-level ACL — restricts which MCP tools are exposed to each agent.
+# Agents not listed here get every tool by default (backward-compatible).
+#
+# Layered above the namespace ACL: a denial here means the tool isn't even
+# registered, so the MCP client never sees it in tools/list.
+tools:
+  # Auditor: read-only discovery — can list keys and check existence but NOT read values.
+  auditor:
+    - vault_list
+    - vault_exists
+
+  # Juniors: read-only access to their own domain; cannot set, delete, or create.
+  junior-backend-developer:
+    - vault_get
+    - vault_list
+    - vault_exists
+  junior-frontend-developer:
+    - vault_get
+    - vault_list
+    - vault_exists
+  junior-mobile-developer:
+    - vault_get
+    - vault_list
+    - vault_exists

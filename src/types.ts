@@ -31,6 +31,13 @@ export interface AclConfig {
   domains: AclDomainMap
   access: AclRule[]
   overrides: AclOverride[]
+  /**
+   * Per-agent tool allow-list. Agents listed here are restricted to only the tools named;
+   * agents not listed get every registered tool (backward-compatible default).
+   * Layered above the namespace ACL — tool-level denial prevents the tool from being
+   * registered at all, so the MCP client never sees it in tools/list.
+   */
+  tools?: Record<string, string[]>
 }
 
 export interface AgentIdentity {
