@@ -93,7 +93,10 @@ export class Vault {
   }
 
   async exists(agentId: string, namespace: string, key: string): Promise<boolean> {
-    this.assertPermission(agentId, namespace, 'read')
+    // exists() is semantically a discovery op — returns a boolean, never the value.
+    // Gated by `list` (not `read`) so roles like auditor that can discover keys but
+    // not read values work as designed.
+    this.assertPermission(agentId, namespace, 'list')
     const { workspaceId, env, folderPath } = this.resolve(namespace)
     return this.adapter.exists(this.getToken(agentId), workspaceId, env, folderPath, key)
   }
