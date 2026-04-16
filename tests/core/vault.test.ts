@@ -236,4 +236,86 @@ describe('Vault', () => {
       expect(vault.listProjects()).toEqual(['my-app'])
     })
   })
+
+  // -------------------------------------------------------------------------
+  // v0.5.0 — as_agent ceiling enforcement
+  // -------------------------------------------------------------------------
+
+  describe('as_agent ceiling', () => {
+    // ACL gives devops-engineer the broadest access; backend has narrower access;
+    // auditor has list-only on shared. We'll use those to exercise ceiling semantics.
+    const ceilingAcl: AclConfig = {
+      domains: {
+        backend: ['mid-backend-developer'],
+        devops: ['devops-engineer'],
+        shared: ['auditor'],
+      },
+      access: [
+        { namespace: '{project}/{env}/shared', permissions: ['read', 'list'] },
+        { namespace: '{project}/{env}/{domain}', permissions: ['read', 'write', 'delete', 'list'] },
+      ],
+      overrides: [
+        {
+          agent: 'devops-engineer',
+          namespace: '{project}/*',
+          permissions: ['read', 'write', 'delete', 'list', 'create'],
+        },
+      ],
+    }
+
+    let ceilingVault: Vault
+    let ceilingAdapter: VaultAdapter
+
+    beforeEach(async () => {
+      ceilingAdapter = createMockAdapter()
+      ceilingVault = new Vault(ceilingAdapter, ceilingAcl, createStateStore(), {
+        defaultEnvironment: 'dev',
+        environments: ['dev', 'qa', 'prod'],
+      })
+      await ceilingVault.authenticate('devops-engineer')
+      await ceilingVault.authenticate('mid-backend-developer')
+    })
+
+    it('allows session devops + claimed backend on backend namespace', async () => {
+      await expect(
+        ceilingVault.get('devops-engineer', 'my-app/dev/backend', 'KEY', 'mid-backend-developer'),
+      ).resolves.toBeTruthy()
+    })
+
+    it('denies when claimed identity cannot access the namespace', async () => {
+      // session devops CAN read mobile (cross-domain override), but claimed backend cannot.
+      await expect(
+        ceilingVault.get('devops-engineer', 'my-app/dev/mobile', 'KEY', 'mid-backend-developer'),
+      ).rejects.toThrow(/claimed identity "mid-backend-developer"/)
+    })
+
+    it('denies when session identity cannot access the namespace (ceiling enforced)', async () => {
+      // session backend CANNOT access devops — ceiling check rejects even if claimed could.
+      await expect(
+        ceilingVault.get('mid-backend-developer', 'my-app/dev/devops', 'KEY', 'devops-engineer'),
+      ).rejects.toThrow(/session agent "mid-backend-developer"/)
+    })
+
+    it('when session and claimed are the same agent, checks only once (no re-check)', async () => {
+      await expect(
+        ceilingVault.get('mid-backend-developer', 'my-app/dev/backend', 'KEY', 'mid-backend-developer'),
+      ).resolves.toBeTruthy()
+    })
+
+    it('isToolAllowed: claimed auditor is denied vault_set even if session allows', () => {
+      const aclWithTools = new Vault(
+        createMockAdapter(),
+        {
+          ...ceilingAcl,
+          tools: { auditor: ['vault_list', 'vault_exists'] },
+        },
+        createStateStore(),
+        { defaultEnvironment: 'dev', environments: ['dev', 'qa', 'prod'] },
+      )
+      // devops-engineer has no tool restrictions; auditor is tool-gated.
+      expect(aclWithTools.isToolAllowed('devops-engineer', 'vault_set')).toBe(true)
+      expect(aclWithTools.isToolAllowed('devops-engineer', 'vault_set', 'auditor')).toBe(false)
+      expect(aclWithTools.isToolAllowed('devops-engineer', 'vault_list', 'auditor')).toBe(true)
+    })
+  })
 })

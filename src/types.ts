@@ -89,6 +89,28 @@ export interface VaultConfig {
   aclPath?: string
   /** Path to the runtime state file. Defaults to ./vault-state.json next to vault-config.yaml. */
   statePath?: string
+  /**
+   * Append-only JSONL audit log. Every tool call records session agent, claimed agent,
+   * tool name, namespace/key, permission, and result. Defaults to ./vault-audit.jsonl
+   * next to vault-config.yaml. Set to null to disable.
+   */
+  auditLogPath?: string | null
+}
+
+/**
+ * One audit-log entry. Emitted for every MCP tool invocation — allowed or denied.
+ * Written as JSONL (one object per line) so it's trivially grep/jq-able.
+ */
+export interface AuditEvent {
+  ts: string // ISO-8601
+  sessionAgent: string
+  claimedAgent: string
+  tool: string
+  namespace?: string
+  key?: string
+  permission?: Permission
+  result: 'allowed' | 'denied' | 'error'
+  reason?: string
 }
 
 /** Runtime state — mutable, updated when projects are created. Persisted separately from config. */

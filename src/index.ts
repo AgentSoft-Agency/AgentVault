@@ -12,6 +12,7 @@ export type {
   VaultConfig,
   VaultState,
   RoleDefinition,
+  AuditEvent,
   ToolResult,
 } from './types.js'
 
@@ -25,6 +26,9 @@ export { BUILTIN_ROLES, isBuiltinRole } from './acl/roles.js'
 
 // State
 export { StateStore } from './state/state-store.js'
+
+// Audit
+export { AuditLogger } from './audit/audit-logger.js'
 
 // Core
 export { Vault, parseNamespace } from './core/vault.js'

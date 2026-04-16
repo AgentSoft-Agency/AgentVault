@@ -8,6 +8,7 @@ import type { VaultConfig, AclConfig } from '../types.js'
 import { parseAclConfig } from '../acl/acl-config.js'
 import { Vault } from '../core/vault.js'
 import { StateStore } from '../state/state-store.js'
+import { AuditLogger } from '../audit/audit-logger.js'
 import { createMcpServer } from '../mcp/server.js'
 
 async function readVersion(): Promise<string> {
@@ -41,6 +42,13 @@ function resolveStatePath(config: VaultConfig, configDir: string): string {
   return resolve(configDir, 'vault-state.json')
 }
 
+function resolveAuditLogPath(config: VaultConfig, configDir: string): string | null {
+  // Explicit null in config → audit disabled.
+  if (config.auditLogPath === null) return null
+  if (config.auditLogPath) return resolve(configDir, config.auditLogPath)
+  return resolve(configDir, 'vault-audit.jsonl')
+}
+
 async function startMcpServer(): Promise<void> {
   const agentId = process.env.VAULT_AGENT_ID
   const configPath = process.env.VAULT_CONFIG_PATH
@@ -62,6 +70,9 @@ async function startMcpServer(): Promise<void> {
   const statePath = resolveStatePath(config, configDir)
   const state = await StateStore.load(statePath)
 
+  const auditLogPath = resolveAuditLogPath(config, configDir)
+  const audit = new AuditLogger(auditLogPath)
+
   const defaultEnvironment = process.env.VAULT_ENV ?? config.defaultEnvironment
 
   const adapter = await createAdapter(config)
@@ -74,7 +85,7 @@ async function startMcpServer(): Promise<void> {
   await vault.authenticate(agentId)
 
   const version = await readVersion()
-  const server = createMcpServer(vault, agentId, version)
+  const server = createMcpServer(vault, agentId, version, audit)
   const transport = new StdioServerTransport()
 
   const shutdown = async () => process.exit(0)

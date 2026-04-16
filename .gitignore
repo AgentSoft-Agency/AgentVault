@@ -3,6 +3,7 @@ dist/
 *.tgz
 vault-config.yaml
 vault-state.json
+vault-audit.jsonl
 # Local test helpers — not production code.
 scripts-provision.mjs
 scripts-cleanup.mjs
