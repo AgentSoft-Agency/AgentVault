@@ -20,10 +20,22 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "prepare": "husky",
+    "prepublishOnly": "pnpm build && pnpm test",
     "release": "standard-version",
     "release:minor": "standard-version --release-as minor",
     "release:major": "standard-version --release-as major"
   },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "infisical",
+    "secrets",
+    "vault",
+    "agentflow",
+    "claude-code",
+    "acl",
+    "secret-management"
+  ],
   "files": [
     "dist",
     "vault-acl.default.yaml",
