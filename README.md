@@ -5,7 +5,7 @@ to secrets stored in [Infisical](https://infisical.com). One Infisical
 organization, many agent-vault projects (each its own Infisical workspace),
 many agent identities — each scoped by domain, environment, and role.
 
-> **Status:** v0.7.0, actively iterated. Core flows verified end-to-end against
+> **Status:** v0.8.0, actively iterated. Core flows verified end-to-end against
 > a self-hosted Infisical. Not yet published to npm — install locally via
 > `npm link` (see below).
 
